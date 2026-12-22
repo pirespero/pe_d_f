@@ -1,32 +1,40 @@
-# React + TypeScript + Vite
+# pe_d_f 📄🔊
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Leitor de PDF focado em **acessibilidade** e **privacidade**: o arquivo é processado localmente no navegador, sem envio para servidores externos.
 
-Currently, two official plugins are available:
+> ⚠️ Projeto em desenvolvimento. Atualmente extrai o texto da primeira página do PDF e segmenta o conteúdo em frases; a leitura em voz (Text-to-Speech) e o suporte a múltiplas páginas estão no roadmap.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Sobre o projeto
 
-## React Compiler
+O objetivo do **pe_d_f** é tornar a leitura de arquivos PDF mais simples e acessível — especialmente para quem usa leitores de tela, precisa de navegação por frases ou prefere ouvir o conteúdo.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Funcionalidades
 
-## Expanding the Oxlint configuration
+- [x] Carregamento e processamento de PDF localmente no navegador (`pdf.js`)
+- [x] Extração de texto da primeira página
+- [x] Divisão do texto em frases para facilitar a leitura
+- [ ] Leitura em voz alta (Text-to-Speech / Web Speech API)
+- [ ] Suporte a múltiplas páginas e navegação entre elas
+- [ ] Controles acessíveis por teclado e leitor de tela (`aria-label`, foco visível)
 
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
+## Stack técnica
 
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
+| Camada | Tecnologia |
+|---|---|
+| Front-end | React + TypeScript |
+| Bundler / Dev | Vite |
+| Linter | Oxlint |
+| Processamento de PDF | `pdf.js` |
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+## Como rodar localmente
+
+```bash
+# clonar o repositório
+git clone [https://github.com/pirespero/pe_d_f.git](https://github.com/pirespero/pe_d_f.git)
+cd pe_d_f
+
+# instalar dependências
+npm install
+
+# iniciar em modo de desenvolvimento
+npm run dev
