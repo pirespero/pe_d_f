@@ -1,0 +1,6 @@
+name = "pe-d-f-tts"
+main = "index.ts"
+compatibility_date = "2026-12-22"
+
+[vars]
+ALLOWED_ORIGINS = "http://localhost:5173"

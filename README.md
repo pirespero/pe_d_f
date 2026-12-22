@@ -30,7 +30,7 @@ O objetivo do **pe_d_f** é tornar a leitura de arquivos PDF mais simples e aces
 
 ```bash
 # clonar o repositório
-git clone [https://github.com/pirespero/pe_d_f.git](https://github.com/pirespero/pe_d_f.git)
+git clone https://github.com/pirespero/pe_d_f.git
 cd pe_d_f
 
 # instalar dependências
