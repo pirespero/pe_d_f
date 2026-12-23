@@ -5,8 +5,16 @@ import {
   type GatilhoFala,
   type HumorPersona,
 } from './falas'
+import { obterAudioTts } from './tts'
 
 export type { ContextoFala, GatilhoFala } from './falas'
+
+export async function obterAudioPersona(
+  texto: string,
+  signal?: AbortSignal,
+): Promise<{ blob: Blob; origem: 'cache' | 'rede' }> {
+  return obterAudioTts(texto, 'persona', signal)
+}
 
 const COOLDOWN_MS = 45_000
 const LIMITE_POR_SESSAO = 6

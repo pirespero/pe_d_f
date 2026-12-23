@@ -1,40 +1,50 @@
-# pe_d_f 📄🔊
+# pe_d_f
 
-Leitor de PDF focado em **acessibilidade** e **privacidade**: o arquivo é processado localmente no navegador, sem envio para servidores externos.
+Leitor de PDF para estudos, desenvolvido com React 19, TypeScript e Vite 8. O PDF é aberto, renderizado e processado localmente no navegador, com marca-texto sincronizado à leitura e uma persona irônica definida em [`src/services/falas.ts`](src/services/falas.ts).
 
-> ⚠️ Projeto em desenvolvimento. Atualmente extrai o texto da primeira página do PDF e segmenta o conteúdo em frases; a leitura em voz (Text-to-Speech) e o suporte a múltiplas páginas estão no roadmap.
+O documento não é enviado ao servidor. Quando o TTS online está configurado, o texto extraído é enviado ao Worker para gerar o áudio.
 
-## Sobre o projeto
+## Voz e arquitetura TTS
 
-O objetivo do **pe_d_f** é tornar a leitura de arquivos PDF mais simples e acessível — especialmente para quem usa leitores de tela, precisa de navegação por frases ou prefere ouvir o conteúdo.
+- O front-end agrupa frases consecutivas da mesma página em blocos de aproximadamente 1.100 caracteres, reduzindo chamadas ao serviço. O marca-texto acompanha o progresso dentro do bloco.
+- [`src/services/tts.ts`](src/services/tts.ts) solicita e reproduz áudio, mantém cache persistente em IndexedDB, converte PCM/L16 para WAV, pré-carrega o próximo bloco e permite controlar a velocidade.
+- A leitura do livro usa a velocidade selecionada; falas da persona são sempre reproduzidas em 1x.
+- Se a cota gratuita for excedida (HTTP 429), houver falha de rede ou o dispositivo estiver offline, a leitura continua frase a frase com a Web Speech API.
+- O Worker fino em [`worker/index.ts`](worker/index.ts), configurado como `pe-d-f-tts`, encaminha o texto ao modelo `gemini-3.8-flash-lite-tts` (Free Tier). A voz masculina de assinatura é `Puck`; é possível enviar uma voz alternativa.
 
-## Funcionalidades
+## Configuração local
 
-- [x] Carregamento e processamento de PDF localmente no navegador (`pdf.js`)
-- [x] Extração de texto da primeira página
-- [x] Divisão do texto em frases para facilitar a leitura
-- [ ] Leitura em voz alta (Text-to-Speech / Web Speech API)
-- [ ] Suporte a múltiplas páginas e navegação entre elas
-- [ ] Controles acessíveis por teclado e leitor de tela (`aria-label`, foco visível)
+Crie `.env.local` na raiz — esse arquivo é ignorado pelo Git e nunca deve ser commitado:
 
-## Stack técnica
+```dotenv
+VITE_TTS_WORKER_URL=https://<endereco-do-worker>
+```
 
-| Camada | Tecnologia |
-|---|---|
-| Front-end | React + TypeScript |
-| Bundler / Dev | Vite |
-| Linter | Oxlint |
-| Processamento de PDF | `pdf.js` |
-
-## Como rodar localmente
+Configure os secrets do Worker sem incluí-los no repositório:
 
 ```bash
-# clonar o repositório
-git clone https://github.com/pirespero/pe_d_f.git
-cd pe_d_f
+cd worker
+npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put GEMINI_VOICE_NAME
+```
 
-# instalar dependências
+Use `Puck` como valor para `GEMINI_VOICE_NAME` para manter a voz de assinatura. Os comandos solicitam os valores de forma interativa; não os coloque neste README ou em arquivos versionados.
+
+Instale as dependências e inicie o leitor:
+
+```bash
 npm install
-
-# iniciar em modo de desenvolvimento
 npm run dev
+```
+
+Para gerar o build de produção:
+
+```bash
+npm run build
+```
+
+## Próximos passos
+
+- A integração de `tts.ts` com `App.tsx` e `persona.ts` já está implementada.
+- Aplicar fade-out de 20 ms ao PCM/WAV para eliminar o chiado no final do áudio.
+- Publicar o front-end no Cloudflare Pages.

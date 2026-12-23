@@ -7,6 +7,7 @@ export interface Env {
 interface TtsPayload {
   texto?: string;
   tipo?: "leitura" | "persona";
+  voz?: string;
 }
 
 const MAX_CHARS = 2200;
@@ -66,6 +67,7 @@ export default {
 
     const texto = (body.texto ?? "").trim();
     const tipo = body.tipo === "persona" ? "persona" : "leitura";
+    const vozEscolhida = (body.voz ?? "").trim() || env.GEMINI_VOICE_NAME;
 
     if (!texto) {
       return json({ erro: "Texto vazio." }, 400, cors);
@@ -90,7 +92,7 @@ export default {
         speechConfig: {
           voiceConfig: {
             prebuiltVoiceConfig: {
-              voiceName: env.GEMINI_VOICE_NAME,
+              voiceName: vozEscolhida,
             },
           },
         },
@@ -130,7 +132,7 @@ export default {
       {
         mimeType: inline.mimeType ?? "audio/L16;rate=24000",
         data: inline.data,
-        voz: env.GEMINI_VOICE_NAME,
+        voz: vozEscolhida,
       },
       200,
       cors,

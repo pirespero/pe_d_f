@@ -1,0 +1,253 @@
+export type TipoFalaTts = "leitura" | "persona";
+
+interface RespostaWorkerTts {
+  mimeType: string;
+  data: string;
+  voz?: string;
+  codigo?: string;
+  erro?: string;
+}
+
+const DB_NAME = "pe_d_f_tts_cache";
+const STORE_NAME = "audios";
+const DB_VERSION = 1;
+
+const WORKER_URL = (import.meta.env.VITE_TTS_WORKER_URL as string | undefined)?.trim() ?? "";
+
+let dbPromise: Promise<IDBDatabase | null> | null = null;
+let audioAtual: HTMLAudioElement | null = null;
+let objectUrlAtual: string | null = null;
+
+function abrirDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  if (dbPromise) return dbPromise;
+
+  dbPromise = new Promise((resolve) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => resolve(null);
+  });
+
+  return dbPromise;
+}
+
+async function lerCache(chave: string): Promise<Blob | null> {
+  const db = await abrirDb();
+  if (!db) return null;
+
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const req = tx.objectStore(STORE_NAME).get(chave);
+      req.onsuccess = () => {
+        const valor = req.result as unknown;
+        resolve(valor instanceof Blob ? valor : null);
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function salvarCache(chave: string, blob: Blob): Promise<void> {
+  const db = await abrirDb();
+  if (!db) return;
+
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      tx.objectStore(STORE_NAME).put(blob, chave);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function gerarChave(texto: string, tipo: TipoFalaTts): Promise<string> {
+  const bruto = `${tipo}::${texto.trim()}`;
+  const bytes = new TextEncoder().encode(bruto);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return `${tipo}_${hashArray.map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function base64ParaBytes(base64: string): Uint8Array {
+  const binario = atob(base64);
+  const bytes = new Uint8Array(binario.length);
+  for (let i = 0; i < binario.length; i += 1) {
+    bytes[i] = binario.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function paraBlobTocavel(base64: string, mimeType: string): Blob {
+  const bytes = base64ParaBytes(base64);
+  const mimeLower = mimeType.toLowerCase();
+
+  if (mimeLower.includes("l16") || mimeLower.includes("pcm")) {
+    const matchRate = mimeLower.match(/rate=(\d+)/);
+    const sampleRate = matchRate?.[1] ? Number(matchRate[1]) : 24000;
+    const header = new ArrayBuffer(44);
+    const view = new DataView(header);
+
+    const escreverAscii = (offset: number, s: string) => {
+      for (let i = 0; i < s.length; i += 1) {
+        view.setUint8(offset + i, s.charCodeAt(i));
+      }
+    };
+
+    escreverAscii(0, "RIFF");
+    view.setUint32(4, 36 + bytes.byteLength, true);
+    escreverAscii(8, "WAVE");
+    escreverAscii(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    escreverAscii(36, "data");
+    view.setUint32(40, bytes.byteLength, true);
+
+    return new Blob([header, Uint8Array.from(bytes)], { type: "audio/wav" });
+  }
+
+  return new Blob([Uint8Array.from(bytes)], { type: mimeType || "audio/mpeg" });
+}
+
+export function workerTtsConfigurado(): boolean {
+  return WORKER_URL.length > 0;
+}
+
+export async function obterAudioTts(
+  texto: string,
+  tipo: TipoFalaTts,
+  signal?: AbortSignal,
+): Promise<{ blob: Blob; origem: "cache" | "rede" }> {
+  const limpo = texto.trim();
+  if (!limpo) {
+    throw new Error("Texto vazio para síntese.");
+  }
+
+  const chave = await gerarChave(limpo, tipo);
+  const emCache = await lerCache(chave);
+  if (emCache) {
+    return { blob: emCache, origem: "cache" };
+  }
+
+  if (!WORKER_URL) {
+    throw new Error("VITE_TTS_WORKER_URL não configurada.");
+  }
+
+  const resp = await fetch(WORKER_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ texto: limpo, tipo }),
+    signal,
+  });
+
+  if (!resp.ok) {
+    let codigo = "HTTP";
+    try {
+      const err = (await resp.json()) as Partial<RespostaWorkerTts>;
+      if (err.codigo) codigo = err.codigo;
+    } catch {
+      // ignora corpo não-JSON
+    }
+    throw new Error(resp.status === 429 ? "QUOTA_EXCEDIDA" : `TTS_${codigo}_${resp.status}`);
+  }
+
+  const data = (await resp.json()) as RespostaWorkerTts;
+  if (!data.data) {
+    throw new Error("TTS_SEM_AUDIO");
+  }
+
+  const blob = paraBlobTocavel(data.data, data.mimeType);
+  void salvarCache(chave, blob);
+  return { blob, origem: "rede" };
+}
+
+export function precarregarAudioTts(texto: string, tipo: TipoFalaTts = "leitura"): void {
+  if (!WORKER_URL || !texto.trim()) return;
+  void obterAudioTts(texto, tipo).catch(() => {
+    // prefetch oportunista
+  });
+}
+
+export function pararAudioTts(): void {
+  if (audioAtual) {
+    audioAtual.onended = null;
+    audioAtual.onerror = null;
+    audioAtual.ontimeupdate = null;
+    audioAtual.pause();
+    audioAtual.src = "";
+    audioAtual = null;
+  }
+  if (objectUrlAtual) {
+    URL.revokeObjectURL(objectUrlAtual);
+    objectUrlAtual = null;
+  }
+}
+
+export function atualizarVelocidadeAudio(velocidade: number): void {
+  if (audioAtual) {
+    audioAtual.playbackRate = velocidade;
+  }
+}
+
+export interface OpcoesReproducao {
+  blob: Blob;
+  velocidade: number;
+  onProgresso?: (fracao: number) => void;
+  onFim: () => void;
+  onErro: (erro: unknown) => void;
+}
+
+export async function tocarBlobAudio(opcoes: OpcoesReproducao): Promise<void> {
+  pararAudioTts();
+
+  const url = URL.createObjectURL(opcoes.blob);
+  const audio = new Audio(url);
+  audio.preservesPitch = true;
+  audio.playbackRate = opcoes.velocidade;
+
+  audioAtual = audio;
+  objectUrlAtual = url;
+
+  audio.ontimeupdate = () => {
+    if (opcoes.onProgresso && Number.isFinite(audio.duration) && audio.duration > 0) {
+      opcoes.onProgresso(Math.min(1, audio.currentTime / audio.duration));
+    }
+  };
+  audio.onended = () => {
+    if (audioAtual === audio) {
+      pararAudioTts();
+    }
+    opcoes.onFim();
+  };
+  audio.onerror = (erro) => {
+    if (audioAtual === audio) {
+      pararAudioTts();
+    }
+    opcoes.onErro(erro);
+  };
+
+  try {
+    await audio.play();
+  } catch (erro) {
+    if (audioAtual === audio) {
+      pararAudioTts();
+    }
+    opcoes.onErro(erro);
+  }
+}
