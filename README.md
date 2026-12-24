@@ -9,7 +9,7 @@ O documento não é enviado ao servidor. Quando o TTS online está configurado, 
 - O front-end agrupa frases consecutivas da mesma página em blocos de aproximadamente 1.100 caracteres, reduzindo chamadas ao serviço. O marca-texto acompanha o progresso dentro do bloco.
 - [`src/services/tts.ts`](src/services/tts.ts) solicita e reproduz áudio, mantém cache persistente em IndexedDB, converte PCM/L16 para WAV, pré-carrega o próximo bloco e permite controlar a velocidade.
 - A leitura do livro usa a velocidade selecionada; falas da persona são sempre reproduzidas em 1x.
-- Se a cota gratuita for excedida (HTTP 429), houver falha de rede ou o dispositivo estiver offline, a leitura continua frase a frase com a Web Speech API.
+- Se a cota gratuita for excedida (HTTP 429), houver falha de rede ou o dispositivo estiver offline, o trecho atual continua com a Web Speech API e o Worker volta a ser tentado no próximo bloco.
 - O Worker fino em [`worker/index.ts`](worker/index.ts), configurado como `pe-d-f-tts`, encaminha o texto ao modelo `gemini-3.8-flash-lite-tts` (Free Tier). A voz masculina de assinatura é `Puck`; é possível enviar uma voz alternativa.
 
 ## Configuração local

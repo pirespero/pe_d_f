@@ -1,7 +1,7 @@
 export type TipoFalaTts = "leitura" | "persona";
 
 interface RespostaWorkerTts {
-  mimeType: string;
+  mimeType?: string;
   data: string;
   voz?: string;
   codigo?: string;
@@ -172,7 +172,7 @@ export async function obterAudioTts(
     throw new Error("TTS_SEM_AUDIO");
   }
 
-  const blob = paraBlobTocavel(data.data, data.mimeType);
+  const blob = paraBlobTocavel(data.data, data.mimeType ?? "audio/mpeg");
   void salvarCache(chave, blob);
   return { blob, origem: "rede" };
 }
@@ -208,6 +208,7 @@ export function atualizarVelocidadeAudio(velocidade: number): void {
 export interface OpcoesReproducao {
   blob: Blob;
   velocidade: number;
+  onInicio?: () => void;
   onProgresso?: (fracao: number) => void;
   onFim: () => void;
   onErro: (erro: unknown) => void;
@@ -224,6 +225,7 @@ export async function tocarBlobAudio(opcoes: OpcoesReproducao): Promise<void> {
   audioAtual = audio;
   objectUrlAtual = url;
 
+  audio.onplay = () => opcoes.onInicio?.();
   audio.ontimeupdate = () => {
     if (opcoes.onProgresso && Number.isFinite(audio.duration) && audio.duration > 0) {
       opcoes.onProgresso(Math.min(1, audio.currentTime / audio.duration));

@@ -239,7 +239,7 @@ function App() {
   const tokenUtteranceRef = useRef(0)
   const controladorTtsRef = useRef<AbortController | null>(null)
   const cancelarReproducaoRef = useRef<(() => void) | null>(null)
-  const fallbackTtsRef = useRef(!workerTtsConfigurado())
+  const fallbackTtsRef = useRef(false)
   const temporizadorComentarioRef = useRef<number | null>(null)
   const temporizadorSessaoRef = useRef<number | null>(null)
   const inicioLeituraRef = useRef<number | null>(null)
@@ -258,9 +258,9 @@ function App() {
   const repeticoesRef = useRef<{ indice: number; vezes: number } | null>(null)
   const retornoComentarioRef = useRef<EstadoLeitura>('parado')
   const retomarAposComentarioRef = useRef(false)
-  const funcaoFalarTrechoRef = useRef<(indice: number, parte?: number) => void>(
-    () => undefined,
-  )
+  const funcaoFalarTrechoRef = useRef<
+    (indice: number, parte?: number, usarFallback?: boolean) => void
+  >(() => undefined)
   const funcaoIniciarLeituraRef = useRef<(indice: number) => void>(
     () => undefined,
   )
@@ -447,6 +447,13 @@ function App() {
             void tocarBlobAudio({
               blob,
               velocidade: 1,
+              onInicio: () => {
+                if (token !== tokenUtteranceRef.current) {
+                  return
+                }
+                fallbackTtsRef.current = false
+                setAvisoFallbackTts(false)
+              },
               onFim: () => {
                 finalizar()
                 aoTerminar()
@@ -565,6 +572,13 @@ function App() {
           void tocarBlobAudio({
             blob,
             velocidade: velocidadeRef.current,
+            onInicio: () => {
+              if (token !== tokenUtteranceRef.current) {
+                return
+              }
+              fallbackTtsRef.current = false
+              setAvisoFallbackTts(false)
+            },
             onProgresso: (fracao) => {
               if (token !== tokenUtteranceRef.current) {
                 return
@@ -609,20 +623,26 @@ function App() {
         setAvisoFallbackTts(true)
         const indiceFallback = indiceDoBlocoEmFracao(bloco, progressoAtual)
         atualizarIndice(indiceFallback)
-        funcaoFalarTrechoRef.current(indiceFallback)
+        funcaoFalarTrechoRef.current(indiceFallback, 0, true)
       })
   }
 
-  function iniciarFalaDoTrecho(indice: number, parte = 0): void {
+  function iniciarFalaDoTrecho(
+    indice: number,
+    parte = 0,
+    usarFallback = false,
+  ): void {
     const trecho = trechosRef.current[indice]
     if (trecho === undefined) {
       atualizarEstado('pausado')
       return
     }
-    if (!fallbackTtsRef.current) {
+    if (!usarFallback && workerTtsConfigurado()) {
       iniciarBlocoTts(indice)
       return
     }
+    fallbackTtsRef.current = true
+    setAvisoFallbackTts(true)
     if (!('speechSynthesis' in window)) {
       atualizarEstado('pausado')
       setErro('Este navegador não oferece suporte à leitura em voz alta.')
@@ -658,7 +678,7 @@ function App() {
         return
       }
       if (parte + 1 < partes.length) {
-        funcaoFalarTrechoRef.current(indice, parte + 1)
+        funcaoFalarTrechoRef.current(indice, parte + 1, true)
       } else {
         avancarAposTrecho(indice)
       }
@@ -1394,7 +1414,8 @@ function App() {
         <button
           type="button"
           className="play-control"
-          aria-label={estadoLeitura === 'lendo' ? 'Pausar leitura' : 'Iniciar leitura'}
+          aria-label={estadoLeitura === 'lendo' ? 'Pausar leitura' : 'Reproduzir leitura'}
+          aria-pressed={estadoLeitura === 'lendo'}
           disabled={
             trechos.length === 0 ||
             estadoLeitura === 'comentando' ||
