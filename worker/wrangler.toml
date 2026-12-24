@@ -3,4 +3,4 @@ main = "index.ts"
 compatibility_date = "2026-12-22"
 
 [vars]
-ALLOWED_ORIGINS = "http://localhost:5173"
+ALLOWED_ORIGINS = "http://localhost:5173,https://pe-d-f.pages.dev"
