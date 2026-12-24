@@ -8,11 +8,22 @@ interface RespostaWorkerTts {
   erro?: string;
 }
 
+class ErroWorkerTts extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ErroWorkerTts";
+    this.status = status;
+  }
+}
+
 const DB_NAME = "pe_d_f_tts_cache";
 const STORE_NAME = "audios";
 const DB_VERSION = 1;
 
 const WORKER_URL = (import.meta.env.VITE_TTS_WORKER_URL as string | undefined)?.trim() ?? "";
+const ATRASO_RETRY_TTS_MS = 1500;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let audioAtual: HTMLAudioElement | null = null;
@@ -125,6 +136,39 @@ function paraBlobTocavel(base64: string, mimeType: string): Blob {
   return new Blob([Uint8Array.from(bytes)], { type: mimeType || "audio/mpeg" });
 }
 
+function aguardarRetry(signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("A operação foi abortada.", "AbortError"));
+      return;
+    }
+
+    const temporizador = window.setTimeout(() => {
+      signal?.removeEventListener("abort", aoAbortar);
+      resolve();
+    }, ATRASO_RETRY_TTS_MS);
+    const aoAbortar = () => {
+      window.clearTimeout(temporizador);
+      signal?.removeEventListener("abort", aoAbortar);
+      reject(new DOMException("A operação foi abortada.", "AbortError"));
+    };
+    signal?.addEventListener("abort", aoAbortar, { once: true });
+    if (signal?.aborted) aoAbortar();
+  });
+}
+
+async function mensagemErroWorker(resp: Response): Promise<string> {
+  const corpo = await resp.text();
+  if (!corpo) return resp.statusText || "Resposta sem mensagem de erro.";
+
+  try {
+    const dados = JSON.parse(corpo) as Partial<RespostaWorkerTts>;
+    return dados.erro ?? dados.codigo ?? corpo;
+  } catch {
+    return corpo;
+  }
+}
+
 export function workerTtsConfigurado(): boolean {
   return WORKER_URL.length > 0;
 }
@@ -149,22 +193,29 @@ export async function obterAudioTts(
     throw new Error("VITE_TTS_WORKER_URL não configurada.");
   }
 
-  const resp = await fetch(WORKER_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ texto: limpo, tipo }),
-    signal,
-  });
+  let tentativa = 0;
+  let resp: Response;
+  while (true) {
+    resp = await fetch(WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ texto: limpo, tipo }),
+      signal,
+    });
 
-  if (!resp.ok) {
-    let codigo = "HTTP";
-    try {
-      const err = (await resp.json()) as Partial<RespostaWorkerTts>;
-      if (err.codigo) codigo = err.codigo;
-    } catch {
-      // ignora corpo não-JSON
+    if (resp.ok) break;
+
+    const mensagem = await mensagemErroWorker(resp);
+    console.warn(`Worker TTS falhou (HTTP ${resp.status}): ${mensagem}`);
+    const podeRepetir = resp.status === 429 || (resp.status >= 500 && resp.status <= 599);
+    if (!podeRepetir || tentativa >= 1) {
+      throw new ErroWorkerTts(
+        resp.status === 429 ? `QUOTA_EXCEDIDA: ${mensagem}` : mensagem,
+        resp.status,
+      );
     }
-    throw new Error(resp.status === 429 ? "QUOTA_EXCEDIDA" : `TTS_${codigo}_${resp.status}`);
+    tentativa += 1;
+    await aguardarRetry(signal);
   }
 
   const data = (await resp.json()) as RespostaWorkerTts;

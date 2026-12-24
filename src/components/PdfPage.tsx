@@ -72,9 +72,7 @@ function PdfPage({
         const viewportBase = pagina.getViewport({ scale: 1 })
         const escalaCss = Math.min(1, larguraDisponivel / viewportBase.width)
         const viewportCss = pagina.getViewport({ scale: escalaCss })
-        const viewportRender = pagina.getViewport({
-          scale: escalaCss * window.devicePixelRatio,
-        })
+        const outputScale = window.devicePixelRatio || 1
         const canvas = canvasRef.current
         const contexto = canvas?.getContext('2d', { alpha: false })
         if (
@@ -86,8 +84,8 @@ function PdfPage({
           throw new Error('Não foi possível preparar a área de desenho do PDF.')
         }
 
-        canvas.width = Math.ceil(viewportRender.width)
-        canvas.height = Math.ceil(viewportRender.height)
+        canvas.width = Math.ceil(viewportCss.width * outputScale)
+        canvas.height = Math.ceil(viewportCss.height * outputScale)
         canvas.style.width = `${viewportCss.width}px`
         canvas.style.height = `${viewportCss.height}px`
         setDimensoes({
@@ -98,7 +96,11 @@ function PdfPage({
         tarefaRenderizacao = pagina.render({
           canvas,
           canvasContext: contexto,
-          viewport: viewportRender,
+          viewport: viewportCss,
+          transform:
+            outputScale !== 1
+              ? [outputScale, 0, 0, outputScale, 0, 0]
+              : undefined,
         })
         await tarefaRenderizacao.promise
         if (cancelado) {

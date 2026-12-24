@@ -618,7 +618,18 @@ function App() {
         if (erroAudio instanceof Error && erroAudio.name === 'AbortError') {
           return
         }
-        console.warn('O áudio TTS falhou; continuando com a voz do navegador.')
+        const statusHttp =
+          erroAudio instanceof Error &&
+          'status' in erroAudio &&
+          typeof erroAudio.status === 'number'
+            ? erroAudio.status
+            : 'indisponível'
+        const mensagemErro =
+          erroAudio instanceof Error ? erroAudio.message : String(erroAudio)
+        console.warn(
+          'O áudio TTS falhou; continuando com a voz do navegador.',
+          { statusHttp, mensagem: mensagemErro },
+        )
         fallbackTtsRef.current = true
         setAvisoFallbackTts(true)
         const indiceFallback = indiceDoBlocoEmFracao(bloco, progressoAtual)
