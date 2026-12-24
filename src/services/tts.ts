@@ -8,7 +8,7 @@ interface RespostaWorkerTts {
   erro?: string;
 }
 
-class ErroWorkerTts extends Error {
+export class ErroWorkerTts extends Error {
   readonly status: number;
 
   constructor(message: string, status: number) {
@@ -24,6 +24,7 @@ const DB_VERSION = 1;
 
 const WORKER_URL = (import.meta.env.VITE_TTS_WORKER_URL as string | undefined)?.trim() ?? "";
 const ATRASO_RETRY_TTS_MS = 1500;
+const TIMEOUT_FETCH_TTS_MS = 10_000;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let audioAtual: HTMLAudioElement | null = null;
@@ -177,14 +178,22 @@ export async function obterAudioTts(
   texto: string,
   tipo: TipoFalaTts,
   signal?: AbortSignal,
+  contexto?: { pagina: number; indiceTrecho: number },
 ): Promise<{ blob: Blob; origem: "cache" | "rede" }> {
   const limpo = texto.trim();
   if (!limpo) {
     throw new Error("Texto vazio para síntese.");
   }
 
+  if (signal?.aborted) {
+    throw new DOMException("A operação foi abortada.", "AbortError");
+  }
+
   const chave = await gerarChave(limpo, tipo);
   const emCache = await lerCache(chave);
+  if (signal?.aborted) {
+    throw new DOMException("A operação foi abortada.", "AbortError");
+  }
   if (emCache) {
     return { blob: emCache, origem: "cache" };
   }
@@ -195,18 +204,62 @@ export async function obterAudioTts(
 
   let tentativa = 0;
   let resp: Response;
+  let data: RespostaWorkerTts | undefined;
   while (true) {
-    resp = await fetch(WORKER_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ texto: limpo, tipo }),
-      signal,
-    });
+    const controlador = new AbortController();
+    let expirou = false;
+    let mensagem = "";
+    const abortarPorSinal = () => controlador.abort();
+    signal?.addEventListener("abort", abortarPorSinal, { once: true });
+    const temporizador = window.setTimeout(() => {
+      expirou = true;
+      controlador.abort();
+    }, TIMEOUT_FETCH_TTS_MS);
+
+    try {
+      resp = await fetch(WORKER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ texto: limpo, tipo }),
+        signal: controlador.signal,
+      });
+      if (resp.ok) {
+        data = (await resp.json()) as RespostaWorkerTts;
+      } else {
+        mensagem = await mensagemErroWorker(resp);
+      }
+    } catch (erro) {
+      if (signal?.aborted) {
+        throw new DOMException("A operação foi abortada.", "AbortError");
+      }
+      if (expirou) {
+        const erroTimeout = new ErroWorkerTts("timeout", 0);
+        console.warn("Worker TTS falhou.", {
+          pagina: contexto?.pagina,
+          indiceTrecho: contexto?.indiceTrecho,
+          statusHttp: "timeout",
+          motivo: erroTimeout.message,
+        });
+        throw erroTimeout;
+      }
+      throw erro;
+    } finally {
+      window.clearTimeout(temporizador);
+      signal?.removeEventListener("abort", abortarPorSinal);
+    }
+
+    if (signal?.aborted) {
+      throw new DOMException("A operação foi abortada.", "AbortError");
+    }
 
     if (resp.ok) break;
 
-    const mensagem = await mensagemErroWorker(resp);
-    console.warn(`Worker TTS falhou (HTTP ${resp.status}): ${mensagem}`);
+    console.warn("Worker TTS falhou.", {
+      pagina: contexto?.pagina,
+      indiceTrecho: contexto?.indiceTrecho,
+      statusHttp: resp.status,
+      motivo: mensagem,
+    });
     const podeRepetir = resp.status === 429 || (resp.status >= 500 && resp.status <= 599);
     if (!podeRepetir || tentativa >= 1) {
       throw new ErroWorkerTts(
@@ -218,21 +271,13 @@ export async function obterAudioTts(
     await aguardarRetry(signal);
   }
 
-  const data = (await resp.json()) as RespostaWorkerTts;
-  if (!data.data) {
-    throw new Error("TTS_SEM_AUDIO");
+  if (!data?.data) {
+    throw new ErroWorkerTts("TTS_SEM_AUDIO", resp.status);
   }
 
   const blob = paraBlobTocavel(data.data, data.mimeType ?? "audio/mpeg");
   void salvarCache(chave, blob);
   return { blob, origem: "rede" };
-}
-
-export function precarregarAudioTts(texto: string, tipo: TipoFalaTts = "leitura"): void {
-  if (!WORKER_URL || !texto.trim()) return;
-  void obterAudioTts(texto, tipo).catch(() => {
-    // prefetch oportunista
-  });
 }
 
 export function pararAudioTts(): void {

@@ -12,8 +12,9 @@ export type { ContextoFala, GatilhoFala } from './falas'
 export async function obterAudioPersona(
   texto: string,
   signal?: AbortSignal,
+  contexto?: { pagina: number; indiceTrecho: number },
 ): Promise<{ blob: Blob; origem: 'cache' | 'rede' }> {
-  return obterAudioTts(texto, 'persona', signal)
+  return obterAudioTts(texto, 'persona', signal, contexto)
 }
 
 const COOLDOWN_MS = 45_000

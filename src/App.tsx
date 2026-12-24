@@ -14,9 +14,9 @@ import { type TrechoPdf } from './services/textProcessing'
 import { type HumorPersona } from './services/falas'
 import {
   atualizarVelocidadeAudio,
+  ErroWorkerTts,
   obterAudioTts,
   pararAudioTts,
-  precarregarAudioTts,
   tocarBlobAudio,
   workerTtsConfigurado,
 } from './services/tts'
@@ -43,13 +43,12 @@ interface BlocoLeitura {
   fim: number
   texto: string
   frases: FraseNoBloco[]
+  continuacao?: string
 }
 
 interface Preferencias {
   velocidade: Velocidade
   humor: HumorPersona
-  vozLeitura: string
-  vozPersona: string
 }
 
 interface Progresso {
@@ -58,15 +57,25 @@ interface Progresso {
   visitadoEm: number
 }
 
+type RetryAudioNeural =
+  | {
+      tipo: 'leitura'
+      pagina: number
+      indice: number
+      textoContinuacao?: string
+    }
+  | {
+      tipo: 'persona'
+      pagina: number
+      indice: number
+      fala: string
+      retomar: boolean
+    }
+
 const PREFERENCIAS_PADRAO: Preferencias = {
   velocidade: 1,
   humor: 'acida',
-  vozLeitura: '',
-  vozPersona: '',
 }
-
-const NOMES_VOZ_MASCULINA =
-  /antonio|daniel|thiago|f[aá]bio|ricardo|rafael|luciano|paulo/i
 
 function carregarPreferencias(): {
   preferencias: Preferencias
@@ -100,10 +109,6 @@ function carregarPreferencias(): {
         humor: humorValido.includes(objeto.humor ?? 'mudo')
           ? (objeto.humor ?? PREFERENCIAS_PADRAO.humor)
           : PREFERENCIAS_PADRAO.humor,
-        vozLeitura:
-          typeof objeto.vozLeitura === 'string' ? objeto.vozLeitura : '',
-        vozPersona:
-          typeof objeto.vozPersona === 'string' ? objeto.vozPersona : '',
       },
       erro: '',
     }
@@ -120,33 +125,36 @@ function chaveDoProgresso(nome: string, tamanho: number, paginas: number): strin
   return `pe-d-f:progresso:${encodeURIComponent(nome)}:${tamanho}:${paginas}`
 }
 
-function separarTextoParaFala(texto: string, limite = 180): string[] {
-  const palavras = texto.split(/\s+/).filter(Boolean)
-  const partes: string[] = []
-  let parteAtual = ''
-
-  for (const palavra of palavras) {
-    const candidata = parteAtual === '' ? palavra : `${parteAtual} ${palavra}`
-    if (candidata.length > limite && parteAtual !== '') {
-      partes.push(parteAtual)
-      parteAtual = palavra
-    } else {
-      parteAtual = candidata
-    }
-  }
-  if (parteAtual !== '') {
-    partes.push(parteAtual)
-  }
-  return partes.length > 0 ? partes : [texto]
-}
-
 function criarBlocoLeitura(
   trechos: readonly TrechoPdf[],
   inicio: number,
+  textoContinuacao?: string,
 ): BlocoLeitura | null {
   const frases: FraseNoBloco[] = []
-  let texto = ''
+  let texto = textoContinuacao ?? ''
   let indice = inicio
+  let continuacao: string | undefined
+
+  if (textoContinuacao !== undefined) {
+    const limite = textoContinuacao.lastIndexOf(' ', LIMITE_CARACTERES_BLOCO)
+    const pontoDeCorte =
+      textoContinuacao.length > LIMITE_CARACTERES_BLOCO
+        ? limite > 0
+          ? limite
+          : LIMITE_CARACTERES_BLOCO
+        : textoContinuacao.length
+    texto = textoContinuacao.slice(0, pontoDeCorte)
+    continuacao = textoContinuacao.slice(pontoDeCorte).trim()
+    frases.push({ indice, fim: texto.length })
+    indice += 1
+    return {
+      inicio,
+      fim: indice,
+      texto,
+      frases,
+      ...(continuacao ? { continuacao } : {}),
+    }
+  }
 
   while (indice < trechos.length) {
     const trecho = trechos[indice]
@@ -163,6 +171,17 @@ function criarBlocoLeitura(
       break
     }
 
+    if (texto === '' && trecho.textoLimpo.length > LIMITE_CARACTERES_BLOCO) {
+      const limite = trecho.textoLimpo.lastIndexOf(' ', LIMITE_CARACTERES_BLOCO)
+      const pontoDeCorte =
+        limite > 0 ? limite : LIMITE_CARACTERES_BLOCO
+      texto = trecho.textoLimpo.slice(0, pontoDeCorte)
+      continuacao = trecho.textoLimpo.slice(pontoDeCorte).trim()
+      frases.push({ indice, fim: texto.length })
+      indice += 1
+      break
+    }
+
     texto += `${separador}${trecho.textoLimpo}`
     frases.push({
       indice,
@@ -173,7 +192,13 @@ function criarBlocoLeitura(
 
   return frases.length === 0
     ? null
-    : { inicio, fim: indice, texto, frases }
+    : {
+        inicio,
+        fim: indice,
+        texto,
+        frases,
+        ...(continuacao ? { continuacao } : {}),
+      }
 }
 
 function indiceDoBlocoEmFracao(bloco: BlocoLeitura, fracao: number): number {
@@ -203,24 +228,16 @@ function App() {
   const [humor, setHumor] = useState<HumorPersona>(
     preferenciasIniciais.preferencias.humor,
   )
-  const [vozLeitura, setVozLeitura] = useState(
-    preferenciasIniciais.preferencias.vozLeitura,
-  )
-  const [vozPersona, setVozPersona] = useState(
-    preferenciasIniciais.preferencias.vozPersona,
-  )
-  const [vozes, setVozes] = useState<SpeechSynthesisVoice[]>([])
   const [comentario, setComentario] = useState('')
   const [mensagem, setMensagem] = useState('')
   const [erro, setErro] = useState('')
   const [carregando, setCarregando] = useState(false)
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false)
   const [temTextoSelecionavel, setTemTextoSelecionavel] = useState<
     boolean | null
   >(null)
   const [avisoLocal, setAvisoLocal] = useState(preferenciasIniciais.erro)
-  const [avisoFallbackTts, setAvisoFallbackTts] = useState(
-    !workerTtsConfigurado(),
-  )
+  const [erroAudioNeural, setErroAudioNeural] = useState('')
 
   const tarefaPdfRef = useRef<PDFDocumentLoadingTask | null>(null)
   const selecaoArquivoRef = useRef(0)
@@ -233,13 +250,10 @@ function App() {
   const estadoLeituraRef = useRef<EstadoLeitura>('parado')
   const velocidadeRef = useRef(velocidade)
   const humorRef = useRef(humor)
-  const vozLeituraRef = useRef(vozLeitura)
-  const vozPersonaRef = useRef(vozPersona)
-  const vozesRef = useRef<SpeechSynthesisVoice[]>([])
   const tokenUtteranceRef = useRef(0)
   const controladorTtsRef = useRef<AbortController | null>(null)
   const cancelarReproducaoRef = useRef<(() => void) | null>(null)
-  const fallbackTtsRef = useRef(false)
+  const retryAudioRef = useRef<RetryAudioNeural | null>(null)
   const temporizadorComentarioRef = useRef<number | null>(null)
   const temporizadorSessaoRef = useRef<number | null>(null)
   const inicioLeituraRef = useRef<number | null>(null)
@@ -258,9 +272,7 @@ function App() {
   const repeticoesRef = useRef<{ indice: number; vezes: number } | null>(null)
   const retornoComentarioRef = useRef<EstadoLeitura>('parado')
   const retomarAposComentarioRef = useRef(false)
-  const funcaoFalarTrechoRef = useRef<
-    (indice: number, parte?: number, usarFallback?: boolean) => void
-  >(() => undefined)
+  const funcaoFalarTrechoRef = useRef<(indice: number) => void>(() => undefined)
   const funcaoIniciarLeituraRef = useRef<(indice: number) => void>(
     () => undefined,
   )
@@ -289,11 +301,11 @@ function App() {
     cancelarReproducaoRef.current?.()
     cancelarReproducaoRef.current = null
     pararAudioTts()
+    setIsLoadingAudio(false)
     if (temporizadorComentarioRef.current !== null) {
       window.clearTimeout(temporizadorComentarioRef.current)
       temporizadorComentarioRef.current = null
     }
-    window.speechSynthesis?.cancel()
   }, [])
 
   const salvarProgresso = useCallback((pagina: number, indice: number) => {
@@ -315,17 +327,11 @@ function App() {
     }
   }, [])
 
-  function obterVoz(uri: string): SpeechSynthesisVoice | undefined {
-    return vozesRef.current.find((voz) => voz.voiceURI === uri)
-  }
-
   function salvarPreferenciasAtuais(): void {
     try {
       const preferencias: Preferencias = {
         velocidade: velocidadeRef.current,
         humor: humorRef.current,
-        vozLeitura: vozLeituraRef.current,
-        vozPersona: vozPersonaRef.current,
       }
       localStorage.setItem(CHAVE_PREFERENCIAS, JSON.stringify(preferencias))
       setAvisoLocal('')
@@ -339,16 +345,18 @@ function App() {
     gatilho: GatilhoFala,
     contexto: ContextoFala = {},
     retomar = estadoLeituraRef.current === 'lendo',
+    falaRepetida?: string,
   ): boolean {
     if (
       humorRef.current === 'mudo' ||
       estadoLeituraRef.current === 'comentando' ||
-      (!workerTtsConfigurado() && !('speechSynthesis' in window))
+      !workerTtsConfigurado()
     ) {
       return false
     }
 
-    const fala = sortearComentario(gatilho, humorRef.current, contexto)
+    const fala =
+      falaRepetida ?? sortearComentario(gatilho, humorRef.current, contexto)
     if (fala === null) {
       return false
     }
@@ -361,6 +369,8 @@ function App() {
     invalidarFalaAtual()
     atualizarEstado('comentando')
     setComentario(fala)
+    setErroAudioNeural('')
+    retryAudioRef.current = null
 
     const token = ++tokenUtteranceRef.current
     const aoTerminar = () => {
@@ -381,108 +391,94 @@ function App() {
         }
       }, 350)
     }
-    const falarComWebSpeech = () => {
-      if (token !== tokenUtteranceRef.current) {
-        return
-      }
-      if (!('speechSynthesis' in window)) {
-        setComentario('')
-        setErro('A fala da persona não pôde ser reproduzida.')
-        const retomarLeitura = retomarAposComentarioRef.current
-        atualizarEstado(retomarLeitura ? 'lendo' : retornoComentarioRef.current)
-        if (retomarLeitura) {
-          funcaoFalarTrechoRef.current(indiceAtualRef.current)
-        }
-        return
-      }
-      const utterance = new SpeechSynthesisUtterance(fala)
-      const voz =
-        obterVoz(vozPersonaRef.current) ?? obterVoz(vozLeituraRef.current)
-      if (voz !== undefined) {
-        utterance.voice = voz
-        utterance.lang = voz.lang
-      } else {
-        utterance.lang = 'pt-BR'
-      }
-      utterance.pitch = 1
-      utterance.rate = 1
-      utterance.onend = aoTerminar
-      utterance.onerror = (evento) => {
+    const controlador = new AbortController()
+    controladorTtsRef.current = controlador
+    setIsLoadingAudio(true)
+    void obterAudioPersona(fala, controlador.signal, {
+      pagina: paginaAtualRef.current,
+      indiceTrecho: indiceAtualRef.current + 1,
+    })
+      .then(({ blob }) => {
         if (token !== tokenUtteranceRef.current) {
           return
         }
-        console.error('Erro ao reproduzir a fala da persona:', evento.error)
-        setComentario('')
-        setErro('A fala da persona não pôde ser reproduzida.')
-        const retomarLeitura = retomarAposComentarioRef.current
-        atualizarEstado(
-          retomarLeitura ? 'lendo' : retornoComentarioRef.current,
-        )
-        if (retomarLeitura) {
-          funcaoFalarTrechoRef.current(indiceAtualRef.current)
-        }
-      }
-      window.speechSynthesis.cancel()
-      window.speechSynthesis.speak(utterance)
-    }
-    if (workerTtsConfigurado()) {
-      const controlador = new AbortController()
-      controladorTtsRef.current = controlador
-      void obterAudioPersona(fala, controlador.signal)
-        .then(({ blob }) => {
-          if (token !== tokenUtteranceRef.current) {
-            return
+        controladorTtsRef.current = null
+        return new Promise<void>((resolve, reject) => {
+          let concluido = false
+          const finalizar = () => {
+            if (!concluido) {
+              concluido = true
+              cancelarReproducaoRef.current = null
+              resolve()
+            }
           }
-          controladorTtsRef.current = null
-          return new Promise<void>((resolve, reject) => {
-            let concluido = false
-            const finalizar = () => {
+          cancelarReproducaoRef.current = finalizar
+          void tocarBlobAudio({
+            blob,
+            velocidade: 1,
+            onInicio: () => {
+              if (token !== tokenUtteranceRef.current) {
+                return
+              }
+              setErroAudioNeural('')
+              retryAudioRef.current = null
+              setIsLoadingAudio(false)
+            },
+            onFim: () => {
+              finalizar()
+              aoTerminar()
+            },
+            onErro: (erroAudio) => {
               if (!concluido) {
                 concluido = true
                 cancelarReproducaoRef.current = null
-                resolve()
+                reject(erroAudio)
               }
-            }
-            cancelarReproducaoRef.current = finalizar
-            void tocarBlobAudio({
-              blob,
-              velocidade: 1,
-              onInicio: () => {
-                if (token !== tokenUtteranceRef.current) {
-                  return
-                }
-                fallbackTtsRef.current = false
-                setAvisoFallbackTts(false)
-              },
-              onFim: () => {
-                finalizar()
-                aoTerminar()
-              },
-              onErro: (erroAudio) => {
-                if (!concluido) {
-                  concluido = true
-                  cancelarReproducaoRef.current = null
-                  reject(erroAudio)
-                }
-              },
-            })
+            },
           })
         })
-        .catch((erroAudio: unknown) => {
-          if (token !== tokenUtteranceRef.current) {
-            return
-          }
-          controladorTtsRef.current = null
-          if (erroAudio instanceof Error && erroAudio.name === 'AbortError') {
-            return
-          }
-          fallbackTtsRef.current = true
-          setAvisoFallbackTts(true)
-          falarComWebSpeech()
+      })
+      .catch((erroAudio: unknown) => {
+        if (token !== tokenUtteranceRef.current) {
+          return
+        }
+        controladorTtsRef.current = null
+        if (erroAudio instanceof Error && erroAudio.name === 'AbortError') {
+          return
+        }
+        const statusHttp =
+          erroAudio instanceof ErroWorkerTts
+            ? erroAudio.status
+            : 'indisponível'
+        const motivo =
+          erroAudio instanceof Error ? erroAudio.message : String(erroAudio)
+        console.warn('Falha no áudio neural da persona.', {
+          pagina: paginaAtualRef.current,
+          indiceTrecho: indiceAtualRef.current + 1,
+          statusHttp: motivo === 'timeout' ? 'timeout' : statusHttp,
+          motivo,
         })
-    } else {
-      falarComWebSpeech()
-    }
+        pararAudioTts()
+        setComentario('')
+        setIsLoadingAudio(false)
+        setErroAudioNeural('Não foi possível carregar o áudio neural neste momento.')
+        retryAudioRef.current =
+          trechosRef.current.length > 0
+            ? {
+                tipo: 'persona',
+                pagina: paginaAtualRef.current,
+                indice: indiceAtualRef.current,
+                fala,
+                retomar: retomarAposComentarioRef.current,
+              }
+            : null
+        atualizarEstado('pausado')
+      })
+      .finally(() => {
+        if (token === tokenUtteranceRef.current) {
+          setIsLoadingAudio(false)
+        }
+      })
     return true
   }
 
@@ -535,30 +531,33 @@ function App() {
     }
   }
 
-  function iniciarBlocoTts(indice: number): void {
-    const bloco = criarBlocoLeitura(trechosRef.current, indice)
+  function iniciarBlocoTts(indice: number, textoContinuacao?: string): void {
+    retryAudioRef.current = null
+    const bloco = criarBlocoLeitura(
+      trechosRef.current,
+      indice,
+      textoContinuacao,
+    )
     if (bloco === null) {
+      setIsLoadingAudio(false)
       atualizarEstado('pausado')
       return
     }
     const token = ++tokenUtteranceRef.current
+    const paginaSolicitada = paginaAtualRef.current
     const controlador = new AbortController()
     controladorTtsRef.current = controlador
-    let progressoAtual = 0
 
-    void obterAudioTts(bloco.texto, 'leitura', controlador.signal)
+    setIsLoadingAudio(true)
+    void obterAudioTts(bloco.texto, 'leitura', controlador.signal, {
+      pagina: paginaSolicitada,
+      indiceTrecho: indice + 1,
+    })
       .then(({ blob }) => {
         if (token !== tokenUtteranceRef.current) {
           return
         }
         controladorTtsRef.current = null
-        const proximoBloco =
-          bloco.fim < trechosRef.current.length
-            ? criarBlocoLeitura(trechosRef.current, bloco.fim)
-            : null
-        if (proximoBloco !== null) {
-          precarregarAudioTts(proximoBloco.texto, 'leitura')
-        }
         return new Promise<void>((resolve, reject) => {
           let concluido = false
           const finalizar = () => {
@@ -576,14 +575,14 @@ function App() {
               if (token !== tokenUtteranceRef.current) {
                 return
               }
-              fallbackTtsRef.current = false
-              setAvisoFallbackTts(false)
+              setIsLoadingAudio(false)
+              setErroAudioNeural('')
+              retryAudioRef.current = null
             },
             onProgresso: (fracao) => {
               if (token !== tokenUtteranceRef.current) {
                 return
               }
-              progressoAtual = fracao
               const novoIndice = indiceDoBlocoEmFracao(bloco, fracao)
               if (novoIndice !== indiceAtualRef.current) {
                 atualizarIndice(novoIndice)
@@ -608,104 +607,88 @@ function App() {
         const ultimoIndice = bloco.fim - 1
         atualizarIndice(ultimoIndice)
         salvarProgresso(paginaAtualRef.current, ultimoIndice)
-        avancarAposTrecho(ultimoIndice)
+        if (bloco.continuacao !== undefined) {
+          iniciarBlocoTts(ultimoIndice, bloco.continuacao)
+        } else {
+          avancarAposTrecho(ultimoIndice)
+        }
       })
       .catch((erroAudio: unknown) => {
         controladorTtsRef.current = null
         if (token !== tokenUtteranceRef.current) {
           return
         }
+        setIsLoadingAudio(false)
         if (erroAudio instanceof Error && erroAudio.name === 'AbortError') {
           return
         }
         const statusHttp =
-          erroAudio instanceof Error &&
-          'status' in erroAudio &&
-          typeof erroAudio.status === 'number'
+          erroAudio instanceof ErroWorkerTts
             ? erroAudio.status
             : 'indisponível'
         const mensagemErro =
           erroAudio instanceof Error ? erroAudio.message : String(erroAudio)
         console.warn(
-          'O áudio TTS falhou; continuando com a voz do navegador.',
-          { statusHttp, mensagem: mensagemErro },
+          'Falha ao carregar ou reproduzir o áudio neural.',
+          {
+            pagina: paginaSolicitada,
+            indiceTrecho: indice + 1,
+            statusHttp:
+              mensagemErro === 'timeout' ? 'timeout' : statusHttp,
+            motivo: mensagemErro,
+          },
         )
-        fallbackTtsRef.current = true
-        setAvisoFallbackTts(true)
-        const indiceFallback = indiceDoBlocoEmFracao(bloco, progressoAtual)
-        atualizarIndice(indiceFallback)
-        funcaoFalarTrechoRef.current(indiceFallback, 0, true)
+        pararAudioTts()
+        atualizarEstado('pausado')
+        atualizarIndice(indice)
+        salvarProgresso(paginaSolicitada, indice)
+        setErroAudioNeural(
+          'Não foi possível carregar o áudio neural neste momento.',
+        )
+        retryAudioRef.current = {
+          tipo: 'leitura',
+          pagina: paginaSolicitada,
+          indice,
+          ...(textoContinuacao !== undefined ? { textoContinuacao } : {}),
+        }
       })
+      .finally(() => {
+        if (token === tokenUtteranceRef.current) {
+          setIsLoadingAudio(false)
+        }
+      })
+  }
+
+  function tentarNovamenteAudioNeural(): void {
+    const tentativa = retryAudioRef.current
+    if (
+      tentativa === null ||
+      tentativa.pagina !== paginaAtualRef.current ||
+      !workerTtsConfigurado()
+    ) {
+      return
+    }
+
+    retryAudioRef.current = null
+    setErroAudioNeural('')
+    setComentario('')
+    if (tentativa.tipo === 'persona') {
+      dispararPersona('madrugada', {}, tentativa.retomar, tentativa.fala)
+      return
+    }
+    atualizarIndice(tentativa.indice)
+    atualizarEstado('lendo')
+    iniciarBlocoTts(tentativa.indice, tentativa.textoContinuacao)
   }
 
   function iniciarFalaDoTrecho(
     indice: number,
-    parte = 0,
-    usarFallback = false,
   ): void {
-    const trecho = trechosRef.current[indice]
-    if (trecho === undefined) {
+    if (trechosRef.current[indice] === undefined) {
       atualizarEstado('pausado')
       return
     }
-    if (!usarFallback && workerTtsConfigurado()) {
-      iniciarBlocoTts(indice)
-      return
-    }
-    fallbackTtsRef.current = true
-    setAvisoFallbackTts(true)
-    if (!('speechSynthesis' in window)) {
-      atualizarEstado('pausado')
-      setErro('Este navegador não oferece suporte à leitura em voz alta.')
-      return
-    }
-    const partes = separarTextoParaFala(trecho.textoLimpo)
-    const texto = partes[parte]
-    if (texto === undefined) {
-      return
-    }
-
-    const utterance = new SpeechSynthesisUtterance(texto)
-    const voz = obterVoz(vozLeituraRef.current)
-    if (voz !== undefined) {
-      utterance.voice = voz
-      utterance.lang = voz.lang
-    } else {
-      utterance.lang = 'pt-BR'
-    }
-    utterance.rate = velocidadeRef.current
-    utterance.pitch = 1
-    const token = ++tokenUtteranceRef.current
-
-    utterance.onstart = () => {
-      if (token !== tokenUtteranceRef.current) {
-        return
-      }
-      atualizarIndice(indice)
-      salvarProgresso(paginaAtualRef.current, indice)
-    }
-    utterance.onend = () => {
-      if (token !== tokenUtteranceRef.current) {
-        return
-      }
-      if (parte + 1 < partes.length) {
-        funcaoFalarTrechoRef.current(indice, parte + 1, true)
-      } else {
-        avancarAposTrecho(indice)
-      }
-    }
-    utterance.onerror = (evento) => {
-      if (token !== tokenUtteranceRef.current) {
-        return
-      }
-      console.error('Erro na leitura em voz alta:', evento.error)
-      invalidarFalaAtual()
-      atualizarEstado('pausado')
-      setErro('A leitura em voz alta foi interrompida pelo navegador.')
-    }
-
-    window.speechSynthesis.cancel()
-    window.speechSynthesis.speak(utterance)
+    iniciarBlocoTts(indice)
   }
 
   useEffect(() => {
@@ -717,8 +700,11 @@ function App() {
       setMensagem('Abra um PDF com texto selecionável para iniciar a leitura.')
       return
     }
-    if (!workerTtsConfigurado() && !('speechSynthesis' in window)) {
-      setErro('Este navegador não oferece suporte à leitura em voz alta.')
+    if (!workerTtsConfigurado()) {
+      retryAudioRef.current = null
+      setErroAudioNeural(
+        'A voz neural não está configurada. Não é possível iniciar a leitura.',
+      )
       return
     }
 
@@ -730,6 +716,8 @@ function App() {
     atualizarIndice(indiceSeguro)
     atualizarEstado('lendo')
     setComentario('')
+    setErroAudioNeural('')
+    retryAudioRef.current = null
     setErro('')
     setMensagem('')
     inicioLeituraRef.current ??= Date.now()
@@ -805,6 +793,8 @@ function App() {
       return
     }
     invalidarFalaAtual()
+    retryAudioRef.current = null
+    setErroAudioNeural('')
     if (estadoLeituraRef.current === 'comentando') {
       setComentario('')
       atualizarEstado(
@@ -1116,13 +1106,7 @@ function App() {
     salvarPreferenciasAtuais()
 
     const estavaLendo = estadoLeituraRef.current === 'lendo'
-    if (estavaLendo && fallbackTtsRef.current) {
-      invalidarFalaAtual()
-    }
-    if (
-      selecionada >= 1.75 &&
-      (!estavaLendo || fallbackTtsRef.current)
-    ) {
+    if (selecionada >= 1.75 && !estavaLendo) {
       if (
         dispararPersona(
           'velocidadeAlta',
@@ -1132,9 +1116,6 @@ function App() {
       ) {
         return
       }
-    }
-    if (estavaLendo && fallbackTtsRef.current) {
-      iniciarLeitura(indiceAtualRef.current)
     }
   }
 
@@ -1164,67 +1145,6 @@ function App() {
     }
   }
 
-  useEffect(() => {
-    if (!('speechSynthesis' in window)) {
-      return
-    }
-
-    function atualizarListaDeVozes(): void {
-      const todas = window.speechSynthesis.getVoices()
-      const brasileiras = todas.filter((voz) =>
-        voz.lang.toLowerCase().startsWith('pt-br'),
-      )
-      const portuguesas =
-        brasileiras.length > 0
-          ? brasileiras
-          : todas.filter((voz) => voz.lang.toLowerCase().startsWith('pt'))
-      vozesRef.current = portuguesas
-      setVozes(portuguesas)
-
-      const vozPadrao =
-        portuguesas.find((voz) =>
-          NOMES_VOZ_MASCULINA.test(voz.name),
-        ) ??
-        portuguesas.find((voz) => voz.lang.toLowerCase().startsWith('pt-br')) ??
-        portuguesas[0]
-
-      if (
-        vozPadrao !== undefined &&
-        !portuguesas.some(
-          (voz) => voz.voiceURI === vozLeituraRef.current,
-        )
-      ) {
-        setVozLeitura(vozPadrao.voiceURI)
-        vozLeituraRef.current = vozPadrao.voiceURI
-      }
-      if (
-        vozPadrao !== undefined &&
-        !portuguesas.some(
-          (voz) => voz.voiceURI === vozPersonaRef.current,
-        )
-      ) {
-        setVozPersona(vozPadrao.voiceURI)
-        vozPersonaRef.current = vozPadrao.voiceURI
-      }
-      if (vozPadrao !== undefined) {
-        salvarPreferenciasAtuais()
-      }
-    }
-
-    const timerId = window.setTimeout(atualizarListaDeVozes, 0)
-    window.speechSynthesis.addEventListener(
-      'voiceschanged',
-      atualizarListaDeVozes,
-    )
-    return () => {
-      window.clearTimeout(timerId)
-      window.speechSynthesis.removeEventListener(
-        'voiceschanged',
-        atualizarListaDeVozes,
-      )
-    }
-  }, [])
-
   useEffect(
     () => () => {
       invalidarFalaAtual()
@@ -1240,22 +1160,6 @@ function App() {
     [invalidarFalaAtual],
   )
 
-  function trocarVozLeitura(valor: string): void {
-    setVozLeitura(valor)
-    vozLeituraRef.current = valor
-    salvarPreferenciasAtuais()
-    if (estadoLeituraRef.current === 'lendo') {
-      iniciarLeitura(indiceAtualRef.current)
-    }
-  }
-
-  function trocarVozPersona(valor: string): void {
-    setVozPersona(valor)
-    vozPersonaRef.current = valor
-    salvarPreferenciasAtuais()
-  }
-
-  const vozAtual = vozes.find((voz) => voz.voiceURI === vozLeitura)
   const quantidadeTrechos = trechos.length
 
   return (
@@ -1304,7 +1208,6 @@ function App() {
               {temTextoSelecionavel === false
                 ? 'Este PDF não tem texto selecionável.'
                 : `${totalPaginas} páginas`}
-              {vozAtual ? ` · Voz: ${vozAtual.name}` : ''}
             </p>
           </section>
         )}
@@ -1324,10 +1227,24 @@ function App() {
             {avisoLocal}
           </p>
         )}
-        {avisoFallbackTts && (
-          <p className="notice" role="status">
-            Áudio online indisponível; usando a voz deste navegador.
-          </p>
+        {erroAudioNeural && (
+          <div
+            className="notice notice-error"
+            role="alert"
+            aria-live="assertive"
+          >
+            <p>{erroAudioNeural}</p>
+            {retryAudioRef.current !== null &&
+              retryAudioRef.current.pagina === paginaAtual && (
+                <button
+                  type="button"
+                  className="control-button"
+                  onClick={tentarNovamenteAudioNeural}
+                >
+                  Tentar novamente
+                </button>
+              )}
+          </div>
         )}
 
         {documento && (
@@ -1371,44 +1288,6 @@ function App() {
         )}
       </main>
 
-      <details className="voice-settings">
-        <summary>Ajustes de voz</summary>
-        <div className="voice-settings-content">
-          <label>
-            Voz de leitura
-            <select
-              value={vozLeitura}
-              onChange={(evento) => trocarVozLeitura(evento.target.value)}
-              aria-label="Voz de leitura"
-              disabled={vozes.length === 0}
-            >
-              {vozes.length === 0 && <option value="">Nenhuma voz pt-BR</option>}
-              {vozes.map((voz) => (
-                <option key={voz.voiceURI} value={voz.voiceURI}>
-                  {voz.name} ({voz.lang})
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Voz da persona
-            <select
-              value={vozPersona}
-              onChange={(evento) => trocarVozPersona(evento.target.value)}
-              aria-label="Voz da persona"
-              disabled={vozes.length === 0}
-            >
-              {vozes.length === 0 && <option value="">Nenhuma voz pt-BR</option>}
-              {vozes.map((voz) => (
-                <option key={voz.voiceURI} value={voz.voiceURI}>
-                  {voz.name} ({voz.lang})
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </details>
-
       <nav className="player-bar" aria-label="Controles do leitor">
         <label className="control-button open-control" htmlFor="campo-pdf">
           Abrir PDF
@@ -1440,6 +1319,16 @@ function App() {
             }
           }}
         >
+          {isLoadingAudio && (
+            <span
+              className="audio-loading"
+              aria-live="polite"
+              aria-busy="true"
+            >
+              <span className="audio-loading-spinner" aria-hidden="true" />
+              Carregando áudio...
+            </span>
+          )}
           {estadoLeitura === 'lendo' ? 'Pausar' : 'Reproduzir'}
         </button>
 
