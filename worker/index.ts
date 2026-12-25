@@ -29,7 +29,7 @@ const MAX_COMMENT_CHARS = 600;
 const ENDPOINT =
   "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent";
 const COMMENT_ENDPOINT =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent";
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent";
 
 const ESTILOS: Record<"leitura" | "persona", string> = {
   leitura:
