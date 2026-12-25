@@ -10,6 +10,7 @@ import {
   obterAudioTts,
   obterAudioTtsCacheado,
   tocarBlobAudioIndependente,
+  ErroWorkerTts,
 } from './tts'
 import { limparTexto } from './textProcessing'
 
@@ -78,6 +79,7 @@ interface OpcoesComentarioLivro {
   signal?: AbortSignal
   contexto?: { pagina: number; indiceTrecho: number }
   aoPreparar?: (comentario: string) => void
+  aoAviso?: (aviso: string) => void
 }
 
 const PREFIXO_CACHE_COMENTARIO = 'pe-d-f:comentario:'
@@ -133,6 +135,16 @@ function salvarComentarioLivroCache(chave: string, comentario: string): void {
   }
 }
 
+export function limparCacheComentarios(): void {
+  comentariosContextuaisMemoria.clear()
+  for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+    const chave = localStorage.key(index)
+    if (chave?.startsWith(PREFIXO_CACHE_COMENTARIO)) {
+      localStorage.removeItem(chave)
+    }
+  }
+}
+
 export async function falarSobreTrechoDoLivro(
   textoDaPagina: string,
   opcoes: OpcoesComentarioLivro,
@@ -163,17 +175,33 @@ export async function falarSobreTrechoDoLivro(
     salvarComentarioLivroCache(chave, comentario)
   }
 
-  const { blob } = await obterAudioTts(
-    comentario,
-    'persona',
-    opcoes.signal,
-    opcoes.contexto,
-    `humor:${opcoes.humor}`,
-  )
   if (opcoes.signal?.aborted) {
     return
   }
   opcoes.aoPreparar?.(comentario)
+
+  let blob: Blob
+  try {
+    const audio = await obterAudioTts(
+      comentario,
+      'persona',
+      opcoes.signal,
+      opcoes.contexto,
+      `humor:${opcoes.humor}`,
+    )
+    blob = audio.blob
+  } catch (erro) {
+    if (erro instanceof ErroWorkerTts && erro.status === 429) {
+      opcoes.aoAviso?.(
+        'O comentário está pronto, mas a cota de voz acabou por enquanto.',
+      )
+      return
+    }
+    throw erro
+  }
+  if (opcoes.signal?.aborted) {
+    return
+  }
   await tocarBlobAudioIndependente(blob, opcoes.signal)
 }
 

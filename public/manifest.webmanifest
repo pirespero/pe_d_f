@@ -1,14 +1,14 @@
 {
   "id": "./",
-  "name": "pe_d_f — Leitor de PDF acessível",
-  "short_name": "pe_d_f",
-  "description": "Leitor de PDF com processamento local e leitura em voz alta.",
+  "name": "Lector — Leitura em voz alta, com personalidade.",
+  "short_name": "Lector",
+  "description": "Leitura em voz alta, com personalidade. PDFs processados localmente.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "theme_color": "#344676",
-  "background_color": "#f4f3ef",
+  "theme_color": "#1A2238",
+  "background_color": "#F8F5F0",
   "icons": [
     {
       "src": "./icons/icon-192.svg",

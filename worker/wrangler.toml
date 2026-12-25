@@ -4,3 +4,8 @@ compatibility_date = "2026-12-22"
 
 [vars]
 ALLOWED_ORIGINS = "http://localhost:5173,https://pe-d-f.pages.dev"
+
+[[d1_databases]]
+binding = "lector_db"
+database_name = "lector-db"
+database_id = "1fb811f5-e256-475a-afc0-72466e881f24"

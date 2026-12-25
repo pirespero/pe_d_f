@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ChangeEvent } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
 import PdfPage from './components/PdfPage'
 import { arquivoTemCabecalhoPdf, criarTarefaPdf } from './services/pdf'
 import {
   falarComentarioPersona,
   falarSobreTrechoDoLivro,
+  limparCacheComentarios,
   resetarSessaoPersona,
   sortearComentario,
   type ContextoFala,
@@ -14,8 +15,21 @@ import {
 import { limparTexto, type TrechoPdf } from './services/textProcessing'
 import { type HumorPersona } from './services/falas'
 import {
+  obterChaveGemini,
+  obterTokenSessao,
+  salvarChaveGemini,
+  salvarTokenSessao,
+  workerRequest,
+  type PreferenciasRemotas,
+  type ProgressoRemoto,
+  type Usuario,
+  WorkerApiError,
+} from './services/account'
+import {
   atualizarVelocidadeAudio,
+  definirVozTts,
   ErroWorkerTts,
+  limparCacheLocalTts,
   obterAudioTts,
   pararAudioTts,
   tocarBlobAudio,
@@ -36,6 +50,16 @@ type EstadoLeitura = 'parado' | 'lendo' | 'pausado'
 type Velocidade = (typeof VELOCIDADES)[number]
 type Tema = 'claro' | 'escuro'
 
+function temaParaAplicacao(tema: string): Tema | null {
+  if (tema === 'papel' || tema === 'claro') return 'claro'
+  if (tema === 'noturno' || tema === 'escuro') return 'escuro'
+  return null
+}
+
+function temaParaApi(tema: Tema): string {
+  return tema === 'claro' ? 'papel' : 'noturno'
+}
+
 interface FraseNoBloco {
   indice: number
   fim: number
@@ -51,6 +75,7 @@ interface BlocoLeitura {
 interface Preferencias {
   velocidade: Velocidade
   humor: HumorPersona
+  voz: string
 }
 
 interface Progresso {
@@ -73,6 +98,7 @@ interface OpcoesDisparoPersona {
 const PREFERENCIAS_PADRAO: Preferencias = {
   velocidade: 1,
   humor: 'acida',
+  voz: 'Puck',
 }
 
 function carregarPreferencias(): {
@@ -107,6 +133,10 @@ function carregarPreferencias(): {
         humor: humorValido.includes(objeto.humor ?? 'mudo')
           ? (objeto.humor ?? PREFERENCIAS_PADRAO.humor)
           : PREFERENCIAS_PADRAO.humor,
+        voz:
+          typeof objeto.voz === 'string' && objeto.voz.length <= 80
+            ? objeto.voz
+            : PREFERENCIAS_PADRAO.voz,
       },
       erro: '',
     }
@@ -204,6 +234,17 @@ function indiceDoBlocoEmFracao(bloco: BlocoLeitura, fracao: number): number {
 function App() {
   const [preferenciasIniciais] = useState(carregarPreferencias)
   const [tema, setTema] = useState<Tema>(carregarTema)
+  const [voz, setVoz] = useState(preferenciasIniciais.preferencias.voz)
+  const [usuario, setUsuario] = useState<Usuario | null>(null)
+  const [estante, setEstante] = useState<ProgressoRemoto[]>([])
+  const [modal, setModal] = useState<'auth' | 'settings' | 'terms' | null>(null)
+  const [modoAuth, setModoAuth] = useState<'login' | 'cadastro'>('login')
+  const [nomeAuth, setNomeAuth] = useState('')
+  const [emailAuth, setEmailAuth] = useState('')
+  const [senhaAuth, setSenhaAuth] = useState('')
+  const [aceiteTermos, setAceiteTermos] = useState(false)
+  const [carregandoConta, setCarregandoConta] = useState(false)
+  const [chaveGemini, setChaveGemini] = useState(obterChaveGemini)
   const [nomeDoArquivo, setNomeDoArquivo] = useState('')
   const [documento, setDocumento] = useState<PDFDocumentProxy | null>(null)
   const [totalPaginas, setTotalPaginas] = useState(0)
@@ -229,6 +270,8 @@ function App() {
   >(null)
   const [avisoLocal, setAvisoLocal] = useState(preferenciasIniciais.erro)
   const [erroAudioNeural, setErroAudioNeural] = useState('')
+  const retomarTituloRef = useRef<string | null>(null)
+  const paginaPendenteAuthRef = useRef<number | null>(null)
 
   const tarefaPdfRef = useRef<PDFDocumentLoadingTask | null>(null)
   const campoPdfRef = useRef<HTMLInputElement | null>(null)
@@ -278,12 +321,85 @@ function App() {
   const funcaoNavegarPaginaRef = useRef<(direcao: -1 | 1) => void>(
     () => undefined,
   )
+  const funcaoAlterarPaginaRef = useRef<(pagina: number) => void>(() => undefined)
 
   useEffect(() => {
     document.documentElement.dataset.theme = tema
     document.documentElement.style.colorScheme =
       tema === 'escuro' ? 'dark' : 'light'
   }, [tema])
+
+  useEffect(() => {
+    definirVozTts(voz)
+  }, [voz])
+
+  useEffect(() => {
+    let ativo = true
+    if (!obterTokenSessao()) {
+      return
+    }
+
+    void workerRequest<{
+      usuario: Usuario
+      preferencias: PreferenciasRemotas
+    }>('/auth/me')
+      .then(async (resposta) => {
+        if (!ativo) return
+        setUsuario(resposta.usuario)
+        const velocidadeSalva = VELOCIDADES.find(
+          (opcao) => opcao === resposta.preferencias.velocidade,
+        )
+        if (velocidadeSalva) {
+          setVelocidade(velocidadeSalva)
+          velocidadeRef.current = velocidadeSalva
+        }
+        const humorSalvo = (
+          ['mudo', 'leve', 'acida', 'semFiltro'] as const
+        ).find((opcao) => opcao === resposta.preferencias.humor_persona)
+        if (humorSalvo) {
+          setHumor(humorSalvo)
+          humorRef.current = humorSalvo
+        }
+        if (resposta.preferencias.voz) {
+          setVoz(resposta.preferencias.voz)
+        }
+        const temaSalvo = temaParaAplicacao(resposta.preferencias.tema)
+        if (temaSalvo) {
+          setTema(temaSalvo)
+        }
+        try {
+          const resultado = await workerRequest<{ estante: ProgressoRemoto[] }>(
+            '/api/estante',
+          )
+          if (ativo) setEstante(resultado.estante)
+        } catch (erroEstante) {
+          if (ativo) {
+            setAvisoLocal(
+              erroEstante instanceof Error
+                ? `Não foi possível carregar sua estante: ${erroEstante.message}`
+                : 'Não foi possível carregar sua estante.',
+            )
+          }
+        }
+      })
+      .catch((erroSessao: unknown) => {
+        if (!ativo) return
+        if (erroSessao instanceof WorkerApiError && erroSessao.status === 401) {
+          salvarTokenSessao(null)
+          setAvisoLocal('Sua sessão expirou. Entre novamente.')
+        } else {
+          setAvisoLocal(
+            erroSessao instanceof Error
+              ? `Não foi possível restaurar sua sessão: ${erroSessao.message}`
+              : 'Não foi possível restaurar sua sessão.',
+          )
+        }
+      })
+
+    return () => {
+      ativo = false
+    }
+  }, [])
 
   const atualizarEstado = useCallback((proximo: EstadoLeitura) => {
     estadoLeituraRef.current = proximo
@@ -346,6 +462,7 @@ function App() {
     const controlador = new AbortController()
     controladorComentarioLivroRef.current = controlador
     setComentarioLivroEmAndamento(true)
+    setComentario('')
 
     try {
       await falarSobreTrechoDoLivro(textoPagina, {
@@ -359,6 +476,11 @@ function App() {
         aoPreparar: (texto) => {
           if (token === tokenComentarioLivroRef.current) {
             setComentario(texto)
+          }
+        },
+        aoAviso: (aviso) => {
+          if (token === tokenComentarioLivroRef.current) {
+            setAvisoLocal(aviso)
           }
         },
       })
@@ -379,7 +501,6 @@ function App() {
       if (token === tokenComentarioLivroRef.current) {
         controladorComentarioLivroRef.current = null
         setComentarioLivroEmAndamento(false)
-        setComentario('')
       }
     }
   }
@@ -485,18 +606,242 @@ function App() {
     }
   }, [])
 
-  function salvarPreferenciasAtuais(): void {
+  function salvarPreferenciasAtuais(
+    vozAtual = voz,
+    temaAtual = tema,
+  ): void {
     try {
       const preferencias: Preferencias = {
         velocidade: velocidadeRef.current,
         humor: humorRef.current,
+        voz: vozAtual,
       }
       localStorage.setItem(CHAVE_PREFERENCIAS, JSON.stringify(preferencias))
+      localStorage.setItem(CHAVE_TEMA, temaAtual)
       setAvisoLocal('')
     } catch (erroLocal) {
       console.error('Não foi possível salvar as preferências locais:', erroLocal)
       setAvisoLocal('Não foi possível salvar as preferências neste navegador.')
     }
+    if (usuario) {
+      void workerRequest('/api/preferencias', {
+        method: 'PUT',
+        body: JSON.stringify({
+          tema: temaParaApi(temaAtual),
+          voz: vozAtual,
+          velocidade: velocidadeRef.current,
+          humor_persona: humorRef.current,
+        }),
+      }).catch((erroPreferencias: unknown) => {
+        setAvisoLocal(
+          erroPreferencias instanceof Error
+            ? `Preferências locais salvas, mas não sincronizadas: ${erroPreferencias.message}`
+            : 'Preferências locais salvas, mas não sincronizadas.',
+        )
+      })
+    }
+  }
+
+  async function atualizarEstante(): Promise<void> {
+    try {
+      const resultado = await workerRequest<{ estante: ProgressoRemoto[] }>(
+        '/api/estante',
+      )
+      setEstante(resultado.estante)
+    } catch (erroEstante) {
+      setAvisoLocal(
+        erroEstante instanceof Error
+          ? `Não foi possível carregar sua estante: ${erroEstante.message}`
+          : 'Não foi possível carregar sua estante.',
+      )
+    }
+  }
+
+  function sincronizarProgressoRemoto(pagina: number): void {
+    if (!usuario || !nomeDoArquivo || totalPaginasRef.current < 1) {
+      return
+    }
+    void workerRequest('/api/estante', {
+      method: 'PUT',
+      body: JSON.stringify({
+        titulo_pdf: nomeDoArquivo,
+        pagina_atual: pagina,
+        total_paginas: totalPaginasRef.current,
+      }),
+    })
+      .then(() => atualizarEstante())
+      .catch((erroSincronizacao: unknown) => {
+        setAvisoLocal(
+          erroSincronizacao instanceof Error
+            ? `Não foi possível sincronizar o progresso: ${erroSincronizacao.message}`
+            : 'Não foi possível sincronizar o progresso.',
+        )
+      })
+  }
+
+  async function enviarFormularioAuth(evento: FormEvent<HTMLFormElement>) {
+    evento.preventDefault()
+    setCarregandoConta(true)
+    setErro('')
+    try {
+      const endpoint = modoAuth === 'cadastro' ? '/auth/cadastro' : '/auth/login'
+      const body =
+        modoAuth === 'cadastro'
+          ? {
+              nome: nomeAuth.trim(),
+              email: emailAuth.trim(),
+              senha: senhaAuth,
+              aceiteTermos,
+            }
+          : { email: emailAuth.trim(), senha: senhaAuth }
+      const resposta = await workerRequest<{ token: string }>(endpoint, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      })
+      salvarTokenSessao(resposta.token)
+      const dados = await workerRequest<{
+        usuario: Usuario
+        preferencias: PreferenciasRemotas
+      }>('/auth/me')
+      setUsuario(dados.usuario)
+      const velocidadeSalva = VELOCIDADES.find(
+        (opcao) => opcao === dados.preferencias.velocidade,
+      )
+      if (velocidadeSalva) {
+        setVelocidade(velocidadeSalva)
+        velocidadeRef.current = velocidadeSalva
+      }
+      const humorSalvo = (
+        ['mudo', 'leve', 'acida', 'semFiltro'] as const
+      ).find((opcao) => opcao === dados.preferencias.humor_persona)
+      if (humorSalvo) {
+        setHumor(humorSalvo)
+        humorRef.current = humorSalvo
+      }
+      if (dados.preferencias.voz) setVoz(dados.preferencias.voz)
+      const temaSalvo = temaParaAplicacao(dados.preferencias.tema)
+      if (temaSalvo) {
+        setTema(temaSalvo)
+      }
+      const resultado = await workerRequest<{ estante: ProgressoRemoto[] }>(
+        '/api/estante',
+      )
+      setEstante(resultado.estante)
+      setSenhaAuth('')
+      setModal(null)
+      setErro('')
+      setMensagem(
+        modoAuth === 'cadastro'
+          ? 'Conta criada. Sua leitura agora pode continuar em qualquer página.'
+          : 'Você entrou na sua conta.',
+      )
+    } catch (erroAuth) {
+      setErro(
+        erroAuth instanceof Error
+          ? erroAuth.message
+          : 'Não foi possível autenticar sua conta.',
+      )
+    } finally {
+      setCarregandoConta(false)
+    }
+  }
+
+  async function encerrarSessao(): Promise<void> {
+    setCarregandoConta(true)
+    try {
+      await workerRequest('/auth/logout', { method: 'POST' })
+    } catch (erroLogout) {
+      setAvisoLocal(
+        erroLogout instanceof Error
+          ? `Sessão removida deste navegador; o servidor respondeu: ${erroLogout.message}`
+          : 'Sessão removida deste navegador.',
+      )
+    } finally {
+      salvarTokenSessao(null)
+      setUsuario(null)
+      setEstante([])
+      setModal(null)
+      setCarregandoConta(false)
+    }
+  }
+
+  async function excluirConta(): Promise<void> {
+    if (!window.confirm('Excluir sua conta e os dados salvos na estante?')) {
+      return
+    }
+    setCarregandoConta(true)
+    try {
+      await workerRequest('/auth/conta', { method: 'DELETE' })
+      salvarTokenSessao(null)
+      setUsuario(null)
+      setEstante([])
+      setModal(null)
+      setMensagem('Conta e dados associados excluídos.')
+    } catch (erroExclusao) {
+      setAvisoLocal(
+        erroExclusao instanceof Error
+          ? `Não foi possível excluir a conta: ${erroExclusao.message}`
+          : 'Não foi possível excluir a conta.',
+      )
+    } finally {
+      setCarregandoConta(false)
+    }
+  }
+
+  async function salvarConfiguracoes(evento: FormEvent<HTMLFormElement>) {
+    evento.preventDefault()
+    try {
+      salvarChaveGemini(chaveGemini.trim())
+      setChaveGemini(chaveGemini.trim())
+      localStorage.setItem(CHAVE_TEMA, tema)
+      localStorage.setItem(
+        CHAVE_PREFERENCIAS,
+        JSON.stringify({
+          velocidade: velocidadeRef.current,
+          humor: humorRef.current,
+          voz,
+        } satisfies Preferencias),
+      )
+      if (usuario) {
+        await workerRequest('/api/preferencias', {
+          method: 'PUT',
+          body: JSON.stringify({
+            tema: temaParaApi(tema),
+            voz,
+            velocidade: velocidadeRef.current,
+            humor_persona: humorRef.current,
+          }),
+        })
+      }
+      setModal(null)
+      setAvisoLocal('')
+      setMensagem('Configurações salvas neste navegador.')
+    } catch (erroConfiguracoes) {
+      setAvisoLocal(
+        erroConfiguracoes instanceof Error
+          ? `Não foi possível salvar as configurações: ${erroConfiguracoes.message}`
+          : 'Não foi possível salvar as configurações.',
+      )
+    }
+  }
+
+  async function limparCaches(): Promise<void> {
+    try {
+      await limparCacheLocalTts()
+      limparCacheComentarios()
+      setMensagem('Cache local de áudio e comentários limpo.')
+    } catch (erroCache) {
+      setAvisoLocal(
+        erroCache instanceof Error
+          ? erroCache.message
+          : 'Não foi possível limpar o cache local.',
+      )
+    }
+  }
+
+  function retomarPdf(titulo: string): void {
+    retomarTituloRef.current = titulo
+    campoPdfRef.current?.click()
   }
 
   function dispararPersona(
@@ -533,6 +878,15 @@ function App() {
       atualizarIndice(proximo)
       funcaoFalarTrechoRef.current(proximo)
     } else if (paginaAtualRef.current < totalPaginasRef.current) {
+      if (!usuario) {
+        atualizarEstado('pausado')
+        inicioContinuidadeRef.current = null
+        paginaPendenteAuthRef.current = paginaAtualRef.current + 1
+        setMensagem('Crie uma conta gratuita para continuar a leitura.')
+        setModoAuth('cadastro')
+        setModal('auth')
+        return
+      }
       salvarProgresso(paginaAtualRef.current, indice)
       paginaRestauradaRef.current = paginaAtualRef.current + 1
       indiceRestauradoRef.current = 0
@@ -540,6 +894,7 @@ function App() {
       ultimaPaginaAnteriorRef.current = false
       paginaAtualRef.current += 1
       setPaginaAtual(paginaAtualRef.current)
+      sincronizarProgressoRemoto(paginaAtualRef.current)
       trechosRef.current = []
       setTrechos([])
       setTemTextoSelecionavel(null)
@@ -809,7 +1164,7 @@ function App() {
     }
     mediaSession.metadata = new MediaMetadata({
       title: nomeDoArquivo,
-      artist: 'pe_d_f — Leitor de PDF',
+      artist: 'Lector — Leitura em voz alta, com personalidade.',
       album: `Página ${paginaAtual} de ${totalPaginas}`,
     })
     mediaSession.playbackState =
@@ -874,6 +1229,13 @@ function App() {
     if (numero < 1 || numero > totalPaginasRef.current) {
       return
     }
+    if (numero > 1 && !usuario) {
+      paginaPendenteAuthRef.current = numero
+      setMensagem('Crie uma conta gratuita para continuar a leitura.')
+      setModoAuth('cadastro')
+      setModal('auth')
+      return
+    }
     cancelarComentarioIndependente()
     cancelarComentarioLivro()
     invalidarFalaAtual()
@@ -899,7 +1261,26 @@ function App() {
     ultimaPaginaAnteriorRef.current = false
     lerAposCarregarPaginaRef.current = lerAutomaticamente
     salvarProgresso(numero, 0)
+    sincronizarProgressoRemoto(numero)
   }
+
+  useEffect(() => {
+    funcaoAlterarPaginaRef.current = alterarPagina
+  })
+
+  useEffect(() => {
+    if (usuario && paginaPendenteAuthRef.current !== null) {
+      const paginaPendente = paginaPendenteAuthRef.current
+      paginaPendenteAuthRef.current = null
+      funcaoAlterarPaginaRef.current(paginaPendente)
+    } else if (
+      !usuario &&
+      documentoRef.current !== null &&
+      paginaAtualRef.current > 1
+    ) {
+      funcaoAlterarPaginaRef.current(1)
+    }
+  }, [usuario])
 
   function registrarPulo(): boolean {
     const agora = Date.now()
@@ -1005,6 +1386,7 @@ function App() {
     const arquivo = evento.target.files?.[0]
     evento.target.value = ''
     if (!arquivo) {
+      retomarTituloRef.current = null
       return
     }
 
@@ -1121,10 +1503,24 @@ function App() {
         setAvisoLocal('Não foi possível ler o progresso salvo neste navegador.')
       }
 
-      const pagina = Math.max(
-        1,
-        Math.min(progresso?.pagina ?? 1, carregado.numPages),
-      )
+      const progressoDaEstante = usuario
+        ? estante.find((registro) => registro.titulo_pdf === arquivo.name)
+        : undefined
+      const progressoSolicitado =
+        retomarTituloRef.current === arquivo.name ? progressoDaEstante : undefined
+      retomarTituloRef.current = null
+      const pagina = usuario
+        ? Math.max(
+            1,
+            Math.min(
+              progressoSolicitado?.pagina_atual ??
+                progressoDaEstante?.pagina_atual ??
+                progresso?.pagina ??
+                1,
+              carregado.numPages,
+            ),
+          )
+        : 1
       const indice = Math.max(progresso?.indiceTrecho ?? 0, 0)
       paginaAtualRef.current = pagina
       setPaginaAtual(pagina)
@@ -1143,6 +1539,9 @@ function App() {
         )
         if (dias >= 2) {
           dispararPersona('retomadaAtrasada', { dias }, { somenteCache: true })
+        }
+        if (!usuario && (progresso?.pagina ?? 1) > 1) {
+          setMensagem('Visitantes podem testar a leitura na página 1.')
         }
       }
       if (carregado.numPages > 200) {
@@ -1205,6 +1604,9 @@ function App() {
       console.error('Não foi possível salvar o tema localmente:', erroLocal)
       setAvisoLocal('Não foi possível salvar o tema neste navegador.')
     }
+    if (usuario) {
+      salvarPreferenciasAtuais(voz, proximoTema)
+    }
   }
 
   function alterarHumor(valor: string): void {
@@ -1260,11 +1662,11 @@ function App() {
 
       <header className="app-header">
         <div className="brand-mark" aria-hidden="true">
-          p_d
+          L
         </div>
         <div className="app-brand-copy">
-          <p>LEITURA ACESSÍVEL</p>
-          <h1>pe_d_f</h1>
+          <p>LEITURA EM VOZ ALTA, COM PERSONALIDADE.</p>
+          <h1>Lector</h1>
         </div>
         {documento && (
           <div className="app-current-book" aria-live="polite">
@@ -1288,40 +1690,143 @@ function App() {
         </label>
         <button
           type="button"
-          className="theme-toggle"
-          aria-label={tema === 'escuro' ? 'Ativar tema claro' : 'Ativar tema escuro'}
-          aria-pressed={tema === 'escuro'}
-          onClick={alternarTema}
+          className="header-action"
+          onClick={() => setModal('settings')}
         >
-          <span aria-hidden="true">{tema === 'escuro' ? '☀' : '☾'}</span>
-          <span>{tema === 'escuro' ? 'Claro' : 'Escuro'}</span>
+          Configurações
+        </button>
+        <button
+          type="button"
+          className="header-account"
+          onClick={() => {
+            setModoAuth('login')
+            setModal(usuario ? 'settings' : 'auth')
+          }}
+        >
+          {usuario ? usuario.nome : 'Entrar'}
         </button>
       </header>
 
       <main id="conteudo" className="app-main" tabIndex={-1}>
         <p className="privacy-note" role="note">
           <span aria-hidden="true">🔒 </span>
-          O PDF é processado localmente; trechos de texto são enviados ao
-          serviço TTS para gerar a voz neural.
+          O PDF fica no dispositivo. Apenas trechos para áudio ou comentário são
+          enviados ao Google Gemini.
         </p>
         {!documento && !carregando && (
-          <section className="welcome-card" aria-labelledby="titulo-inicial">
-            <span className="welcome-icon" aria-hidden="true">
-              ▤
-            </span>
-            <h2 id="titulo-inicial">Seu PDF, em voz alta</h2>
-            <p>
-              Escolha um arquivo para ler e acompanhar cada trecho diretamente
-              na página. O documento permanece no seu dispositivo.
-            </p>
-            <button
-              type="button"
-              className="primary-button welcome-open"
-              aria-label="Abrir arquivo PDF local"
-              onClick={() => campoPdfRef.current?.click()}
-            >
-              Abrir um PDF
-            </button>
+          <section className="dashboard" aria-labelledby="titulo-estante">
+            <div className="dashboard-heading">
+              <div>
+                <p className="eyebrow">LEITURA EM VOZ ALTA, COM PERSONALIDADE.</p>
+                <h2 id="titulo-estante">Sua estante</h2>
+                <p>Seus PDFs ficam no dispositivo. A estante guarda só o progresso.</p>
+              </div>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => campoPdfRef.current?.click()}
+              >
+                + Abrir PDF
+              </button>
+            </div>
+
+            {estante.length > 0 && (
+              <article className="continue-card">
+                <div className="continue-copy">
+                  <span className="eyebrow">CONTINUAR LENDO</span>
+                  <h3>{estante[0]?.titulo_pdf}</h3>
+                  <p>
+                    Página {estante[0]?.pagina_atual} de {estante[0]?.total_paginas}
+                  </p>
+                  <div
+                    className="progress-track"
+                    role="progressbar"
+                    aria-label="Progresso da leitura"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(
+                      ((estante[0]?.pagina_atual ?? 0) /
+                        Math.max(estante[0]?.total_paginas ?? 1, 1)) *
+                        100,
+                    )}
+                  >
+                    <span
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          ((estante[0]?.pagina_atual ?? 0) /
+                            Math.max(estante[0]?.total_paginas ?? 1, 1)) *
+                            100,
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => {
+                    if (estante[0]) retomarPdf(estante[0].titulo_pdf)
+                  }}
+                >
+                  Retomar leitura
+                </button>
+              </article>
+            )}
+
+            <div className="shelf-heading">
+              <h3>Recentes</h3>
+              {!usuario && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    setModoAuth('cadastro')
+                    setModal('auth')
+                  }}
+                >
+                  Crie uma conta grátis para salvar seu progresso
+                </button>
+              )}
+            </div>
+            {estante.length > 0 ? (
+              <ul className="recent-list">
+                {estante.map((item) => (
+                  <li key={`${item.titulo_pdf}-${item.atualizado_em}`}>
+                    <span className="book-glyph" aria-hidden="true">▤</span>
+                    <div>
+                      <strong>{item.titulo_pdf}</strong>
+                      <span>
+                        Página {item.pagina_atual} de {item.total_paginas}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="control-button"
+                      onClick={() => retomarPdf(item.titulo_pdf)}
+                    >
+                      Retomar
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="empty-shelf">
+                <span aria-hidden="true">▤</span>
+                <h3>Seu próximo livro começa aqui</h3>
+                <p>
+                  Abra um PDF para testar a leitura em voz alta e os comentários
+                  da persona. Os documentos são processados localmente.
+                </p>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => campoPdfRef.current?.click()}
+                >
+                  Abrir um PDF
+                </button>
+              </div>
+            )}
           </section>
         )}
 
@@ -1568,6 +2073,338 @@ function App() {
           </select>
         </label>
       </nav>
+
+      {modal !== null && (
+        <div className="modal-backdrop">
+          <section
+            className="app-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="modal-titulo"
+            onKeyDown={(evento) => {
+              if (evento.key === 'Escape') {
+                evento.preventDefault()
+                setModal(null)
+                return
+              }
+              if (evento.key !== 'Tab') return
+              const focaveis = Array.from(
+                evento.currentTarget.querySelectorAll<HTMLElement>(
+                  'button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href]',
+                ),
+              )
+              const primeiro = focaveis[0]
+              const ultimo = focaveis[focaveis.length - 1]
+              if (evento.shiftKey && document.activeElement === primeiro) {
+                evento.preventDefault()
+                ultimo?.focus()
+              } else if (!evento.shiftKey && document.activeElement === ultimo) {
+                evento.preventDefault()
+                primeiro?.focus()
+              }
+            }}
+          >
+            <button
+              type="button"
+              className="modal-close"
+              autoFocus
+              aria-label="Fechar janela"
+              onClick={() => setModal(null)}
+            >
+              ×
+            </button>
+
+            {modal === 'auth' && (
+              <>
+                <p className="eyebrow">LECTOR</p>
+                <h2 id="modal-titulo">
+                  {modoAuth === 'cadastro' ? 'Continue sua leitura' : 'Acesse sua conta'}
+                </h2>
+                <p className="modal-intro">
+                  {modoAuth === 'cadastro'
+                    ? 'É grátis. Crie uma conta para ler todas as páginas e retomar seus PDFs.'
+                    : 'Entre para acessar sua estante e continuar lendo.'}
+                </p>
+                {erro && <p className="notice notice-error" role="alert">{erro}</p>}
+                <form className="modal-form" onSubmit={(evento) => void enviarFormularioAuth(evento)}>
+                  {modoAuth === 'cadastro' && (
+                    <label>
+                      Nome
+                      <input
+                        type="text"
+                        autoComplete="name"
+                        autoFocus
+                        maxLength={100}
+                        required
+                        value={nomeAuth}
+                        onChange={(evento) => setNomeAuth(evento.target.value)}
+                      />
+                    </label>
+                  )}
+                  <label>
+                    E-mail
+                    <input
+                      type="email"
+                      autoComplete="email"
+                      autoFocus={modoAuth === 'login'}
+                      maxLength={254}
+                      required
+                      value={emailAuth}
+                      onChange={(evento) => setEmailAuth(evento.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Senha
+                    <input
+                      type="password"
+                      autoComplete={modoAuth === 'cadastro' ? 'new-password' : 'current-password'}
+                      minLength={modoAuth === 'cadastro' ? 8 : 1}
+                      maxLength={256}
+                      required
+                      value={senhaAuth}
+                      onChange={(evento) => setSenhaAuth(evento.target.value)}
+                    />
+                  </label>
+                  {modoAuth === 'cadastro' && (
+                    <label className="terms-check">
+                      <input
+                        type="checkbox"
+                        required
+                        checked={aceiteTermos}
+                        onChange={(evento) => setAceiteTermos(evento.target.checked)}
+                      />
+                      <span>
+                        Aceito os{' '}
+                        <button
+                          type="button"
+                          className="inline-link"
+                          onClick={(evento) => {
+                            evento.preventDefault()
+                            evento.stopPropagation()
+                            setModal('terms')
+                          }}
+                        >
+                          Termos de Uso
+                        </button>{' '}
+                        e a{' '}
+                        <button
+                          type="button"
+                          className="inline-link"
+                          onClick={(evento) => {
+                            evento.preventDefault()
+                            evento.stopPropagation()
+                            setModal('terms')
+                          }}
+                        >
+                          Política de Privacidade
+                        </button>
+                      </span>
+                    </label>
+                  )}
+                  <button
+                    type="submit"
+                    className="primary-button modal-submit"
+                    disabled={carregandoConta}
+                  >
+                    {carregandoConta
+                      ? 'Aguarde…'
+                      : modoAuth === 'cadastro'
+                        ? 'Criar conta grátis'
+                        : 'Entrar'}
+                  </button>
+                </form>
+                <p className="auth-switch">
+                  {modoAuth === 'cadastro' ? 'Já tem uma conta?' : 'Ainda não tem conta?'}{' '}
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      setErro('')
+                      setModoAuth(modoAuth === 'cadastro' ? 'login' : 'cadastro')
+                    }}
+                  >
+                    {modoAuth === 'cadastro' ? 'Entrar' : 'Criar conta grátis'}
+                  </button>
+                </p>
+              </>
+            )}
+
+            {modal === 'terms' && (
+              <div className="terms-content">
+                <p className="eyebrow">INFORMAÇÕES IMPORTANTES</p>
+                <h2 id="modal-titulo">Termos de Uso e Privacidade</h2>
+                <h3>Uso do Lector</h3>
+                <p>
+                  O Lector permite abrir PDFs para leitura em voz alta e comentários.
+                  Você mantém a responsabilidade pelos arquivos e pelo uso do serviço.
+                  O cadastro é gratuito e pode ser encerrado a qualquer momento.
+                </p>
+                <h3>Privacidade</h3>
+                <p>
+                  Os arquivos PDF são processados localmente no seu dispositivo e não
+                  são enviados ao Lector. Para gerar áudio ou comentários, os trechos
+                  solicitados são enviados ao Google Gemini. A conta guarda nome,
+                  e-mail, senha protegida por hash, preferências e progresso de leitura.
+                  A chave Gemini opcional fica somente no armazenamento local do navegador
+                  e é enviada ao Worker apenas no cabeçalho da solicitação Gemini.
+                </p>
+                <p>
+                  Não informe dados pessoais sensíveis em arquivos ou trechos enviados
+                  para geração. Excluir a conta remove seus dados associados do banco.
+                </p>
+                <button
+                  type="button"
+                  className="primary-button modal-submit"
+                  onClick={() => setModal('auth')}
+                >
+                  Voltar ao cadastro
+                </button>
+              </div>
+            )}
+
+            {modal === 'settings' && (
+              <>
+                <p className="eyebrow">PERSONALIZE SUA LEITURA</p>
+                <h2 id="modal-titulo">Configurações</h2>
+                <form className="modal-form settings-form" onSubmit={(evento) => void salvarConfiguracoes(evento)}>
+                  <section className="settings-section">
+                    <h3>Conta</h3>
+                    {usuario ? (
+                      <>
+                        <p className="account-details">
+                          <strong>{usuario.nome}</strong>
+                          <span>{usuario.email}</span>
+                        </p>
+                        <div className="account-actions">
+                          <button
+                            type="button"
+                            className="control-button"
+                            disabled={carregandoConta}
+                            onClick={() => void encerrarSessao()}
+                          >
+                            Sair da conta
+                          </button>
+                          <button
+                            type="button"
+                            className="danger-button"
+                            disabled={carregandoConta}
+                            onClick={() => void excluirConta()}
+                          >
+                            Excluir conta e dados
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div>
+                        <p>Entre para salvar seu progresso e acessar sua estante.</p>
+                        <button
+                          type="button"
+                          className="control-button"
+                          onClick={() => {
+                            setModoAuth('login')
+                            setModal('auth')
+                          }}
+                        >
+                          Entrar ou criar conta
+                        </button>
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="settings-section">
+                    <h3>Leitura</h3>
+                    <label>
+                      Tema
+                      <select
+                        value={tema}
+                        onChange={(evento) => {
+                          const selecionado: Tema =
+                            evento.target.value === 'escuro' ? 'escuro' : 'claro'
+                          if (selecionado !== tema) alternarTema()
+                        }}
+                      >
+                        <option value="claro">Papel</option>
+                        <option value="escuro">Noturno</option>
+                      </select>
+                    </label>
+                    <label>
+                      Voz
+                      <select
+                        value={voz}
+                        onChange={(evento) => {
+                          const selecionada = evento.target.value
+                          setVoz(selecionada)
+                          definirVozTts(selecionada)
+                          salvarPreferenciasAtuais(selecionada)
+                        }}
+                      >
+                        {['Puck', 'Kore', 'Charon', 'Fenrir', 'Aoede', 'Leda', 'Orus', 'Zephyr'].map((opcao) => (
+                          <option key={opcao} value={opcao}>{opcao}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Velocidade
+                      <select
+                        value={velocidade}
+                        onChange={(evento) => alterarVelocidade(evento.target.value)}
+                      >
+                        {VELOCIDADES.map((opcao) => (
+                          <option key={opcao} value={opcao}>
+                            {opcao.toLocaleString('pt-BR')}x
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Humor da persona
+                      <select
+                        value={humor}
+                        onChange={(evento) => alterarHumor(evento.target.value)}
+                      >
+                        <option value="mudo">Mudo</option>
+                        <option value="leve">Leve</option>
+                        <option value="acida">Ácida</option>
+                        <option value="semFiltro">Sem filtro</option>
+                      </select>
+                    </label>
+                  </section>
+
+                  <section className="settings-section">
+                    <h3>Minha chave Gemini</h3>
+                    <label>
+                      Google AI Studio (opcional)
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={chaveGemini}
+                        onChange={(evento) => setChaveGemini(evento.target.value)}
+                        placeholder="Cole sua chave API"
+                      />
+                    </label>
+                    <p className="field-note">
+                      Guardada somente neste navegador. Usada no envio para o Gemini,
+                      nunca salva na sua conta.
+                    </p>
+                  </section>
+                  <div className="settings-footer">
+                    <button
+                      type="button"
+                      className="control-button"
+                      onClick={() => void limparCaches()}
+                    >
+                      Limpar cache local
+                    </button>
+                    <button type="submit" className="primary-button">
+                      Salvar configurações
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
+          </section>
+        </div>
+      )}
     </>
   )
 }

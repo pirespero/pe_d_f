@@ -1,3 +1,5 @@
+import { cabecalhosGemini, WORKER_URL } from './account'
+
 export type TipoFalaTts = "leitura" | "persona";
 
 interface RespostaWorkerTts {
@@ -22,7 +24,6 @@ const DB_NAME = "pe_d_f_tts_cache";
 const STORE_NAME = "audios";
 const DB_VERSION = 1;
 
-const WORKER_URL = (import.meta.env.VITE_TTS_WORKER_URL as string | undefined)?.trim() ?? "";
 const ATRASO_RETRY_TTS_MS = 1500;
 const TIMEOUT_FETCH_TTS_MS = 25_000;
 const CACHE_MEMORIA_PERSONA_MAXIMO = 64;
@@ -31,6 +32,7 @@ let dbPromise: Promise<IDBDatabase | null> | null = null;
 let audioAtual: HTMLAudioElement | null = null;
 let objectUrlAtual: string | null = null;
 let audiosPersonaAtivos = 0;
+let vozTtsAtual = "Puck"
 const cacheMemoriaPersona = new Map<string, Blob>();
 let requisicaoWorkerAtiva: {
   tipo: TipoFalaTts;
@@ -166,9 +168,14 @@ async function gerarChave(
   tipo: TipoFalaTts,
   identidadeCache?: string,
 ): Promise<string> {
-  const bruto = identidadeCache
-    ? `${tipo}::${identidadeCache}::${texto.trim()}`
-    : `${tipo}::${texto.trim()}`;
+  const chaveGemini = cabecalhosGemini()["X-Gemini-Key"] ?? "";
+  const bruto = [
+    tipo,
+    identidadeCache ?? "",
+    vozTtsAtual,
+    chaveGemini,
+    texto.trim(),
+  ].join("::");
   const bytes = new TextEncoder().encode(bruto);
   const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
   const hashArray = Array.from(new Uint8Array(hashBuffer));
@@ -311,6 +318,28 @@ export function workerTtsConfigurado(): boolean {
   return WORKER_URL.length > 0;
 }
 
+export function definirVozTts(voz: string): void {
+  vozTtsAtual = voz.trim() || "Puck";
+}
+
+export async function limparCacheLocalTts(): Promise<void> {
+  cacheMemoriaPersona.clear();
+  pararAudioTts();
+  const db = await abrirDb();
+  dbPromise = null;
+  db?.close();
+  if (typeof indexedDB === "undefined") {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(DB_NAME);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(new Error("Não foi possível limpar o cache de áudio."));
+    request.onblocked = () =>
+      reject(new Error("Feche outras abas do Lector para limpar o cache de áudio."));
+  });
+}
+
 export async function obterComentarioDoWorker(
   texto: string,
   humor: string,
@@ -349,8 +378,15 @@ export async function obterComentarioDoWorker(
       `${WORKER_URL.replace(/\/+$/, "")}/comentar`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ texto: limpo, humor, titulo }),
+        headers: {
+          "Content-Type": "application/json",
+          ...cabecalhosGemini(),
+        },
+        body: JSON.stringify({
+          texto: limpo,
+          humor: humor === "semFiltro" ? "semifiltro" : humor,
+          titulo,
+        }),
         signal: controlador.signal,
       },
     );
@@ -454,8 +490,11 @@ export async function obterAudioTts(
       );
       resp = await fetch(WORKER_URL, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ texto: limpo, tipo }),
+        headers: {
+          "Content-Type": "application/json",
+          ...cabecalhosGemini(),
+        },
+        body: JSON.stringify({ texto: limpo, tipo, voz: vozTtsAtual }),
         signal: controlador.signal,
       });
       if (resp.ok) {
