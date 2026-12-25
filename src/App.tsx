@@ -4,6 +4,7 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
 import PdfPage from './components/PdfPage'
 import { arquivoTemCabecalhoPdf, criarTarefaPdf } from './services/pdf'
 import {
+  falarComentarioPersona,
   obterAudioPersona,
   resetarSessaoPersona,
   sortearComentario,
@@ -24,6 +25,7 @@ import {
 const TAMANHO_MAXIMO_MB = 50
 const TAMANHO_MAXIMO_BYTES = TAMANHO_MAXIMO_MB * 1024 * 1024
 const CHAVE_PREFERENCIAS = 'pe-d-f:preferencias'
+const CHAVE_TEMA = 'pe-d-f:tema'
 const TEMPO_SESSAO_LONGA_MS = 35 * 60 * 1000
 const TEMPO_DESISTENCIA_MS = 5 * 60 * 1000
 const INTERVALO_PULOS_MS = 15 * 1000
@@ -32,6 +34,7 @@ const LIMITE_CARACTERES_BLOCO = 1100
 
 type EstadoLeitura = 'parado' | 'lendo' | 'pausado' | 'comentando'
 type Velocidade = (typeof VELOCIDADES)[number]
+type Tema = 'claro' | 'escuro'
 
 interface FraseNoBloco {
   indice: number
@@ -121,8 +124,30 @@ function carregarPreferencias(): {
   }
 }
 
-function chaveDoProgresso(nome: string, tamanho: number, paginas: number): string {
-  return `pe-d-f:progresso:${encodeURIComponent(nome)}:${tamanho}:${paginas}`
+function carregarTema(): Tema {
+  try {
+    const temaSalvo = localStorage.getItem(CHAVE_TEMA)
+    if (temaSalvo === 'claro' || temaSalvo === 'escuro') {
+      return temaSalvo
+    }
+  } catch (erro) {
+    console.error('Não foi possível carregar o tema salvo:', erro)
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches
+    ? 'escuro'
+    : 'claro'
+}
+
+function chaveDoProgresso(nome: string, tamanho: number): string {
+  return `pe-d-f:progresso:${encodeURIComponent(nome)}:${tamanho}`
+}
+
+function chaveLegadaDoProgresso(
+  nome: string,
+  tamanho: number,
+  paginas: number,
+): string {
+  return `${chaveDoProgresso(nome, tamanho)}:${paginas}`
 }
 
 function criarBlocoLeitura(
@@ -215,6 +240,7 @@ function indiceDoBlocoEmFracao(bloco: BlocoLeitura, fracao: number): number {
 
 function App() {
   const [preferenciasIniciais] = useState(carregarPreferencias)
+  const [tema, setTema] = useState<Tema>(carregarTema)
   const [nomeDoArquivo, setNomeDoArquivo] = useState('')
   const [documento, setDocumento] = useState<PDFDocumentProxy | null>(null)
   const [totalPaginas, setTotalPaginas] = useState(0)
@@ -252,6 +278,9 @@ function App() {
   const humorRef = useRef(humor)
   const tokenUtteranceRef = useRef(0)
   const controladorTtsRef = useRef<AbortController | null>(null)
+  const controladorComentarioIndependenteRef =
+    useRef<AbortController | null>(null)
+  const tokenComentarioIndependenteRef = useRef(0)
   const cancelarReproducaoRef = useRef<(() => void) | null>(null)
   const retryAudioRef = useRef<RetryAudioNeural | null>(null)
   const temporizadorComentarioRef = useRef<number | null>(null)
@@ -283,6 +312,16 @@ function App() {
       retomar?: boolean,
     ) => boolean
   >(() => false)
+  const funcaoPausarLeituraRef = useRef<() => void>(() => undefined)
+  const funcaoNavegarPaginaRef = useRef<(direcao: -1 | 1) => void>(
+    () => undefined,
+  )
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = tema
+    document.documentElement.style.colorScheme =
+      tema === 'escuro' ? 'dark' : 'light'
+  }, [tema])
 
   const atualizarEstado = useCallback((proximo: EstadoLeitura) => {
     estadoLeituraRef.current = proximo
@@ -307,6 +346,66 @@ function App() {
       temporizadorComentarioRef.current = null
     }
   }, [])
+
+  function cancelarComentarioIndependente(limparLegenda = true): void {
+    tokenComentarioIndependenteRef.current += 1
+    controladorComentarioIndependenteRef.current?.abort()
+    controladorComentarioIndependenteRef.current = null
+    if (limparLegenda) {
+      setComentario('')
+    }
+  }
+
+  function dispararComentarioIndependente(gatilho: GatilhoFala): void {
+    cancelarComentarioIndependente()
+    if (humorRef.current === 'mudo' || !workerTtsConfigurado()) {
+      return
+    }
+
+    const fala = sortearComentario(
+      gatilho,
+      humorRef.current,
+      {},
+      Date.now(),
+      { ignorarCooldown: true, ignorarLimite: true },
+    )
+    if (fala === null) {
+      return
+    }
+
+    const token = tokenComentarioIndependenteRef.current
+    const controlador = new AbortController()
+    controladorComentarioIndependenteRef.current = controlador
+    setComentario(fala)
+
+    void falarComentarioPersona(fala, controlador.signal, {
+      pagina: paginaAtualRef.current,
+      indiceTrecho: indiceAtualRef.current + 1,
+    })
+      .catch((erroComentario: unknown) => {
+        if (
+          token !== tokenComentarioIndependenteRef.current ||
+          (erroComentario instanceof Error &&
+            erroComentario.name === 'AbortError')
+        ) {
+          return
+        }
+        console.warn('Falha ao reproduzir o comentário neural da persona.', {
+          pagina: paginaAtualRef.current,
+          indiceTrecho: indiceAtualRef.current + 1,
+          motivo:
+            erroComentario instanceof Error
+              ? erroComentario.message
+              : String(erroComentario),
+        })
+      })
+      .finally(() => {
+        if (token === tokenComentarioIndependenteRef.current) {
+          controladorComentarioIndependenteRef.current = null
+          setComentario('')
+        }
+      })
+  }
 
   const salvarProgresso = useCallback((pagina: number, indice: number) => {
     const chave = chaveProgressoRef.current
@@ -361,6 +460,7 @@ function App() {
       return false
     }
 
+    cancelarComentarioIndependente(false)
     retornoComentarioRef.current =
       estadoLeituraRef.current === 'lendo'
         ? 'lendo'
@@ -712,6 +812,7 @@ function App() {
       0,
       Math.min(indice, trechosRef.current.length - 1),
     )
+    cancelarComentarioIndependente()
     invalidarFalaAtual()
     atualizarIndice(indiceSeguro)
     atualizarEstado('lendo')
@@ -724,21 +825,97 @@ function App() {
     inicioContinuidadeRef.current ??= Date.now()
     agendarAlertaSessaoLonga()
 
+    let gatilhoInicio: GatilhoFala = 'inicioLeitura'
     if (!madrugadaVerificadaRef.current) {
       madrugadaVerificadaRef.current = true
       const hora = new Date().getHours()
       if (hora >= 0 && hora < 5) {
-        if (dispararPersona('madrugada', {}, true)) {
-          return
-        }
+        gatilhoInicio = 'madrugada'
       }
     }
     funcaoFalarTrechoRef.current(indiceSeguro)
+    dispararComentarioIndependente(gatilhoInicio)
   }
 
   useEffect(() => {
     funcaoIniciarLeituraRef.current = iniciarLeitura
   })
+
+  useEffect(() => {
+    funcaoPausarLeituraRef.current = pausarLeitura
+    funcaoNavegarPaginaRef.current = (direcao) => {
+      alterarPagina(
+        paginaAtualRef.current + direcao,
+        estadoLeituraRef.current === 'lendo',
+      )
+    }
+  })
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) {
+      return
+    }
+    const mediaSession = navigator.mediaSession
+    const registrarAcoes: [MediaSessionAction, MediaSessionActionHandler][] = [
+      ['play', () => funcaoIniciarLeituraRef.current(indiceAtualRef.current)],
+      ['pause', () => funcaoPausarLeituraRef.current()],
+      ['nexttrack', () => funcaoNavegarPaginaRef.current(1)],
+      ['previoustrack', () => funcaoNavegarPaginaRef.current(-1)],
+    ]
+    const registradas: MediaSessionAction[] = []
+
+    for (const [acao, handler] of registrarAcoes) {
+      try {
+        mediaSession.setActionHandler(acao, handler)
+        registradas.push(acao)
+      } catch (erroAcao) {
+        console.warn(`A ação Media Session "${acao}" não está disponível.`, erroAcao)
+      }
+    }
+
+    return () => {
+      for (const acao of registradas) {
+        try {
+          mediaSession.setActionHandler(acao, null)
+        } catch (erroAcao) {
+          console.warn(`Não foi possível limpar a ação Media Session "${acao}".`, erroAcao)
+        }
+      }
+      mediaSession.metadata = null
+      mediaSession.playbackState = 'none'
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') {
+      return
+    }
+    const mediaSession = navigator.mediaSession
+    if (!nomeDoArquivo || !documento) {
+      mediaSession.metadata = null
+      mediaSession.playbackState = 'none'
+      return
+    }
+    mediaSession.metadata = new MediaMetadata({
+      title: nomeDoArquivo,
+      artist: 'pe_d_f — Leitor de PDF',
+      album: `Página ${paginaAtual} de ${totalPaginas}`,
+    })
+    mediaSession.playbackState =
+      (estadoLeitura === 'lendo' || estadoLeitura === 'comentando') &&
+      !isLoadingAudio
+        ? 'playing'
+        : estadoLeitura === 'parado'
+          ? 'none'
+          : 'paused'
+  }, [
+    documento,
+    estadoLeitura,
+    isLoadingAudio,
+    nomeDoArquivo,
+    paginaAtual,
+    totalPaginas,
+  ])
 
   const aoCarregarPagina = useCallback(
     (numero: number, encontrados: TrechoPdf[]) => {
@@ -792,6 +969,7 @@ function App() {
     if (numero < 1 || numero > totalPaginasRef.current) {
       return
     }
+    cancelarComentarioIndependente()
     invalidarFalaAtual()
     retryAudioRef.current = null
     setErroAudioNeural('')
@@ -858,9 +1036,9 @@ function App() {
       indice === indiceAtualRef.current && registrarRepeticao(indice)
     iniciarLeitura(indice)
     if (repetiu) {
-      dispararPersona('pausaRepetida', {}, true)
+      dispararComentarioIndependente('pausaRepetida')
     } else if (gatilho) {
-      dispararPersona('pulouBloco', {}, true)
+      dispararComentarioIndependente('pulouBloco')
     }
   }
 
@@ -880,12 +1058,12 @@ function App() {
       temporizadorSessaoRef.current = null
     }
     salvarProgresso(paginaAtualRef.current, indiceAtualRef.current)
-    if (repetiu && dispararPersona('pausaRepetida', {}, false)) {
-      return
-    }
-    if (duracao < TEMPO_DESISTENCIA_MS) {
-      dispararPersona('desistenciaRapida', {}, false)
-    }
+    const gatilhoPausa: GatilhoFala = repetiu
+      ? 'pausaRepetida'
+      : duracao < TEMPO_DESISTENCIA_MS
+        ? 'desistenciaRapida'
+        : 'pausaLeitura'
+    dispararComentarioIndependente(gatilhoPausa)
   }
 
   function mudarTrecho(direcao: -1 | 1): void {
@@ -898,12 +1076,12 @@ function App() {
       const pulou = direcao > 0 && registrarPulo()
       if (direcao < 0 && registrarRepeticao(destino)) {
         iniciarLeitura(destino)
-        dispararPersona('pausaRepetida', {}, true)
+        dispararComentarioIndependente('pausaRepetida')
         return
       }
       iniciarLeitura(destino)
       if (pulou) {
-        dispararPersona('pulouBloco', {}, true)
+        dispararComentarioIndependente('pulouBloco')
       }
       return
     }
@@ -947,6 +1125,7 @@ function App() {
     setTrechos([])
     trechosRef.current = []
     documentoRef.current = null
+    cancelarComentarioIndependente()
     invalidarFalaAtual()
     atualizarEstado('parado')
     resetarSessaoPersona()
@@ -1012,15 +1191,19 @@ function App() {
       setNomeDoArquivo(arquivo.name)
       setTemTextoSelecionavel(null)
 
-      const chave = chaveDoProgresso(
-        arquivo.name,
-        arquivo.size,
-        carregado.numPages,
-      )
+      const chave = chaveDoProgresso(arquivo.name, arquivo.size)
       chaveProgressoRef.current = chave
       let progresso: Progresso | null = null
       try {
-        const salvo = localStorage.getItem(chave)
+        const salvo =
+          localStorage.getItem(chave) ??
+          localStorage.getItem(
+            chaveLegadaDoProgresso(
+              arquivo.name,
+              arquivo.size,
+              carregado.numPages,
+            ),
+          )
         if (salvo !== null) {
           const decodificado: unknown = JSON.parse(salvo)
           if (
@@ -1119,6 +1302,17 @@ function App() {
     }
   }
 
+  function alternarTema(): void {
+    const proximoTema = tema === 'escuro' ? 'claro' : 'escuro'
+    setTema(proximoTema)
+    try {
+      localStorage.setItem(CHAVE_TEMA, proximoTema)
+    } catch (erroLocal) {
+      console.error('Não foi possível salvar o tema localmente:', erroLocal)
+      setAvisoLocal('Não foi possível salvar o tema neste navegador.')
+    }
+  }
+
   function alterarHumor(valor: string): void {
     const humores: readonly HumorPersona[] = [
       'mudo',
@@ -1133,6 +1327,9 @@ function App() {
     setHumor(novoHumor)
     humorRef.current = novoHumor
     salvarPreferenciasAtuais()
+    if (novoHumor === 'mudo') {
+      cancelarComentarioIndependente()
+    }
     if (novoHumor === 'mudo' && estadoLeituraRef.current === 'comentando') {
       const retomar = retomarAposComentarioRef.current
       const estadoAnterior = retornoComentarioRef.current
@@ -1149,6 +1346,8 @@ function App() {
     return () => {
       tokenUtteranceRef.current += 1
       controladorTtsRef.current?.abort()
+      tokenComentarioIndependenteRef.current += 1
+      controladorComentarioIndependenteRef.current?.abort()
       cancelarReproducaoRef.current?.()
       pararAudioTts()
       if (temporizadorSessaoRef.current !== null) {
@@ -1172,15 +1371,38 @@ function App() {
 
       <header className="app-header">
         <div className="brand-mark" aria-hidden="true">
-          pe_d_f
+          p_d
         </div>
-        <div>
-          <h1>Leitor de PDF</h1>
-          <p>Leitura local, no seu ritmo.</p>
+        <div className="app-brand-copy">
+          <p>LEITURA ACESSÍVEL</p>
+          <h1>pe_d_f</h1>
         </div>
+        {documento && (
+          <div className="app-current-book" aria-live="polite">
+            <strong>{nomeDoArquivo}</strong>
+            <span>
+              Página {paginaAtual} de {totalPaginas}
+            </span>
+          </div>
+        )}
+        <button
+          type="button"
+          className="theme-toggle"
+          aria-label={tema === 'escuro' ? 'Ativar tema claro' : 'Ativar tema escuro'}
+          aria-pressed={tema === 'escuro'}
+          onClick={alternarTema}
+        >
+          <span aria-hidden="true">{tema === 'escuro' ? '☀' : '☾'}</span>
+          <span>{tema === 'escuro' ? 'Claro' : 'Escuro'}</span>
+        </button>
       </header>
 
       <main id="conteudo" className="app-main" tabIndex={-1}>
+        <p className="privacy-note" role="note">
+          <span aria-hidden="true">🔒 </span>
+          O PDF é processado localmente; trechos de texto são enviados ao
+          serviço TTS para gerar a voz neural.
+        </p>
         {!documento && !carregando && (
           <section className="welcome-card" aria-labelledby="titulo-inicial">
             <span className="welcome-icon" aria-hidden="true">
@@ -1201,17 +1423,6 @@ function App() {
           <p className="notice" role="status">
             Preparando o documento localmente…
           </p>
-        )}
-
-        {nomeDoArquivo && (
-          <section className="document-heading" aria-live="polite">
-            <h2>{nomeDoArquivo}</h2>
-            <p>
-              {temTextoSelecionavel === false
-                ? 'Este PDF não tem texto selecionável.'
-                : `${totalPaginas} páginas`}
-            </p>
-          </section>
         )}
 
         {erro && (
@@ -1291,6 +1502,31 @@ function App() {
       </main>
 
       <nav className="player-bar" aria-label="Controles do leitor">
+        <div className="player-track-info">
+          <strong>{nomeDoArquivo || 'Abra um PDF para começar'}</strong>
+          {isLoadingAudio ? (
+            <span
+              className="audio-loading"
+              role="status"
+              aria-live="polite"
+              aria-busy="true"
+            >
+              <span className="audio-loading-spinner" aria-hidden="true" />
+              Carregando áudio...
+            </span>
+          ) : (
+            <span className="player-state" aria-live="polite">
+              {estadoLeitura === 'lendo'
+                ? 'Reproduzindo'
+                : estadoLeitura === 'comentando'
+                  ? 'Comentário da persona'
+                  : estadoLeitura === 'pausado'
+                    ? 'Pausado'
+                    : 'Pronto para ler'}
+            </span>
+          )}
+        </div>
+
         <label className="control-button open-control" htmlFor="campo-pdf">
           Abrir PDF
           <input
@@ -1321,17 +1557,9 @@ function App() {
             }
           }}
         >
-          {isLoadingAudio && (
-            <span
-              className="audio-loading"
-              aria-live="polite"
-              aria-busy="true"
-            >
-              <span className="audio-loading-spinner" aria-hidden="true" />
-              Carregando áudio...
-            </span>
-          )}
-          {estadoLeitura === 'lendo' ? 'Pausar' : 'Reproduzir'}
+          <span aria-hidden="true" className="player-play-icon">
+            {estadoLeitura === 'lendo' ? 'Ⅱ' : '▶'}
+          </span>
         </button>
 
         <div className="control-group" aria-label="Navegação por trechos">

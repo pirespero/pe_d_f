@@ -29,6 +29,13 @@ const TIMEOUT_FETCH_TTS_MS = 25_000;
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let audioAtual: HTMLAudioElement | null = null;
 let objectUrlAtual: string | null = null;
+let audiosPersonaAtivos = 0;
+
+function atualizarVolumeAudioLeitura(): void {
+  if (audioAtual) {
+    audioAtual.volume = audiosPersonaAtivos > 0 ? 0.35 : 1;
+  }
+}
 
 function abrirDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
@@ -323,6 +330,7 @@ export async function tocarBlobAudio(opcoes: OpcoesReproducao): Promise<void> {
   const audio = new Audio(url);
   audio.preservesPitch = true;
   audio.playbackRate = opcoes.velocidade;
+  audio.volume = audiosPersonaAtivos > 0 ? 0.35 : 1;
 
   audioAtual = audio;
   objectUrlAtual = url;
@@ -354,4 +362,68 @@ export async function tocarBlobAudio(opcoes: OpcoesReproducao): Promise<void> {
     }
     opcoes.onErro(erro);
   }
+}
+
+export function tocarBlobAudioIndependente(
+  blob: Blob,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(
+      new DOMException("A operação foi abortada.", "AbortError"),
+    );
+  }
+
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+
+  return new Promise<void>((resolve, reject) => {
+    let finalizado = false;
+    let registradoComoAtivo = false;
+
+    const finalizar = (erro?: unknown) => {
+      if (finalizado) return;
+      finalizado = true;
+      signal?.removeEventListener("abort", aoAbortar);
+      audio.onplay = null;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      audio.removeAttribute("src");
+      URL.revokeObjectURL(url);
+
+      if (registradoComoAtivo) {
+        audiosPersonaAtivos = Math.max(0, audiosPersonaAtivos - 1);
+        atualizarVolumeAudioLeitura();
+      }
+
+      if (erro !== undefined) {
+        reject(erro);
+      } else {
+        resolve();
+      }
+    };
+
+    const aoAbortar = () => {
+      finalizar(new DOMException("A operação foi abortada.", "AbortError"));
+    };
+
+    audio.onplay = () => {
+      if (finalizado || registradoComoAtivo) return;
+      registradoComoAtivo = true;
+      audiosPersonaAtivos += 1;
+      atualizarVolumeAudioLeitura();
+    };
+    audio.onended = () => finalizar();
+    audio.onerror = () =>
+      finalizar(new Error("Não foi possível reproduzir o comentário neural."));
+    signal?.addEventListener("abort", aoAbortar, { once: true });
+
+    if (signal?.aborted) {
+      aoAbortar();
+      return;
+    }
+
+    void audio.play().catch(finalizar);
+  });
 }

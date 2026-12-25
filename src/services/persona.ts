@@ -5,7 +5,7 @@ import {
   type GatilhoFala,
   type HumorPersona,
 } from './falas'
-import { obterAudioTts } from './tts'
+import { obterAudioTts, tocarBlobAudioIndependente } from './tts'
 
 export type { ContextoFala, GatilhoFala } from './falas'
 
@@ -15,6 +15,15 @@ export async function obterAudioPersona(
   contexto?: { pagina: number; indiceTrecho: number },
 ): Promise<{ blob: Blob; origem: 'cache' | 'rede' }> {
   return obterAudioTts(texto, 'persona', signal, contexto)
+}
+
+export async function falarComentarioPersona(
+  texto: string,
+  signal?: AbortSignal,
+  contexto?: { pagina: number; indiceTrecho: number },
+): Promise<void> {
+  const { blob } = await obterAudioPersona(texto, signal, contexto)
+  await tocarBlobAudioIndependente(blob, signal)
 }
 
 const COOLDOWN_MS = 45_000
@@ -28,11 +37,19 @@ export function sortearComentario(
   humor: HumorPersona,
   contexto: ContextoFala = {},
   agora = Date.now(),
+  opcoes: { ignorarCooldown?: boolean; ignorarLimite?: boolean } = {},
 ): string | null {
-  if (humor === 'mudo' || falasNaSessao >= LIMITE_POR_SESSAO) {
+  if (
+    humor === 'mudo' ||
+    (!opcoes.ignorarLimite && falasNaSessao >= LIMITE_POR_SESSAO)
+  ) {
     return null
   }
-  if (ultimaFalaEm > 0 && agora - ultimaFalaEm < COOLDOWN_MS) {
+  if (
+    !opcoes.ignorarCooldown &&
+    ultimaFalaEm > 0 &&
+    agora - ultimaFalaEm < COOLDOWN_MS
+  ) {
     return null
   }
 
@@ -42,7 +59,9 @@ export function sortearComentario(
   }
 
   ultimaFalaEm = agora
-  falasNaSessao += 1
+  if (!opcoes.ignorarLimite) {
+    falasNaSessao += 1
+  }
   return fala
 }
 

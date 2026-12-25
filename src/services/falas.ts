@@ -11,7 +11,9 @@ export type GatilhoFala =
   | "retomadaAtrasada"
   | "sessaoLonga"
   | "madrugada"
-  | "desistenciaRapida";
+  | "desistenciaRapida"
+  | "inicioLeitura"
+  | "pausaLeitura";
 
 export interface ContextoFala {
   paginas?: number;
@@ -131,6 +133,34 @@ export const BANCO_FALAS: BancoFalas = {
     ],
     semFiltro: [
       "Sério mesmo que você abriu essa merda só pra fechar agora? Pelo menos não mente pra você dizendo que estudou.",
+    ],
+  },
+
+  inicioLeitura: {
+    leve: [
+      "Vamos começar. No seu ritmo.",
+      "Leitura iniciada. Estou com você.",
+    ],
+    acida: [
+      "Começou. Vamos por partes, sem fingir que leu tudo.",
+      "Leitura iniciada. Um trecho de cada vez, combinado?",
+    ],
+    semFiltro: [
+      "Pronto, vamos nessa. Um trecho de cada vez.",
+    ],
+  },
+
+  pausaLeitura: {
+    leve: [
+      "Pausa feita. Quando quiser, a gente continua.",
+      "Tudo bem pausar. O texto fica te esperando.",
+    ],
+    acida: [
+      "Pausa registrada. O PDF não vai fugir.",
+      "Parou por aqui? Sem drama, retomamos quando quiser.",
+    ],
+    semFiltro: [
+      "Pausa. Respira um pouco e a gente continua depois.",
     ],
   },
 };
