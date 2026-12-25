@@ -815,7 +815,7 @@ function App() {
       }
       setModal(null)
       setAvisoLocal('')
-      setMensagem('Configurações salvas neste navegador.')
+      setMensagem('')
     } catch (erroConfiguracoes) {
       setAvisoLocal(
         erroConfiguracoes instanceof Error
@@ -1662,22 +1662,37 @@ function App() {
 
       <header className="app-header">
         <div className="brand-mark" aria-hidden="true">
-          L
+          <svg width="44" height="36" viewBox="0 0 44 36" fill="none" aria-hidden="true">
+            <path
+              d="M22 10.5C18.5 7.4 13.5 6.4 8.5 7.2V25.5C13.5 24.8 18.5 25.8 22 28.8C25.5 25.8 30.5 24.8 35.5 25.5V7.2C30.5 6.4 25.5 7.4 22 10.5ZM22 10.5V28.8"
+              stroke="#1A2238"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M8.5 10.2H5.5V28.2C11.5 27.4 17.5 28.2 22 31.2C26.5 28.2 32.5 27.4 38.5 28.2V10.2H35.5"
+              stroke="#1A2238"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M3 19.2C6.5 19.2 8.2 14.5 12 16.5C15.8 18.5 17 24.8 21.5 20.5C25.5 16.7 27.5 11.8 31.5 14.5C35.2 17 37.5 19.5 41 19"
+              stroke="#E86A4A"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
         </div>
         <div className="app-brand-copy">
-          <p>LEITURA EM VOZ ALTA, COM PERSONALIDADE.</p>
           <h1>Lector</h1>
-        </div>
-        {documento && (
-          <div className="app-current-book" aria-live="polite">
-            <strong>{nomeDoArquivo}</strong>
-            <span>
-              Página {paginaAtual} de {totalPaginas}
-            </span>
-          </div>
-        )}
-        <label className="header-open" htmlFor="campo-pdf">
-          Abrir PDF
+          <p aria-live={documento ? 'polite' : undefined}>
+            {documento
+              ? `Pág. ${paginaAtual} de ${totalPaginas} • ${nomeDoArquivo}`
+              : 'Leitor de PDF & Voz'}
+          </p>
           <input
             id="campo-pdf"
             ref={campoPdfRef}
@@ -1685,9 +1700,10 @@ function App() {
             type="file"
             accept="application/pdf,.pdf"
             aria-label="Abrir arquivo PDF local"
+            tabIndex={-1}
             onChange={(evento) => void aoEscolherArquivo(evento)}
           />
-        </label>
+        </div>
         <button
           type="button"
           className="header-action"
@@ -1707,27 +1723,27 @@ function App() {
         </button>
       </header>
 
-      <main id="conteudo" className="app-main" tabIndex={-1}>
-        <p className="privacy-note" role="note">
-          <span aria-hidden="true">🔒 </span>
-          O PDF fica no dispositivo. Apenas trechos para áudio ou comentário são
-          enviados ao Google Gemini.
-        </p>
+      <main
+        id="conteudo"
+        className={documento ? 'app-main app-main-reader' : 'app-main'}
+        tabIndex={-1}
+      >
         {!documento && !carregando && (
           <section className="dashboard" aria-labelledby="titulo-estante">
             <div className="dashboard-heading">
               <div>
                 <p className="eyebrow">LEITURA EM VOZ ALTA, COM PERSONALIDADE.</p>
                 <h2 id="titulo-estante">Sua estante</h2>
-                <p>Seus PDFs ficam no dispositivo. A estante guarda só o progresso.</p>
               </div>
-              <button
-                type="button"
-                className="primary-button"
-                onClick={() => campoPdfRef.current?.click()}
-              >
-                + Abrir PDF
-              </button>
+              {estante.length > 0 && (
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => campoPdfRef.current?.click()}
+                >
+                  + Abrir PDF
+                </button>
+              )}
             </div>
 
             {estante.length > 0 && (
@@ -1816,14 +1832,14 @@ function App() {
                 <h3>Seu próximo livro começa aqui</h3>
                 <p>
                   Abra um PDF para testar a leitura em voz alta e os comentários
-                  da persona. Os documentos são processados localmente.
+                  da persona.
                 </p>
                 <button
                   type="button"
                   className="primary-button"
                   onClick={() => campoPdfRef.current?.click()}
                 >
-                  Abrir um PDF
+                  + Abrir PDF
                 </button>
               </div>
             )}
@@ -1841,7 +1857,7 @@ function App() {
             {erro}
           </p>
         )}
-        {mensagem && (
+        {documento && mensagem && (
           <p className="notice" role="status">
             {mensagem}
           </p>
@@ -1874,33 +1890,42 @@ function App() {
         {documento && (
           <section className="reader" aria-label="Leitor do documento">
             <div className="reader-toolbar">
-              <span>
-                Página {paginaAtual} de {totalPaginas}
-              </span>
-              {quantidadeTrechos > 0 && (
-                <span>
-                  Trecho {indiceAtual + 1} de {quantidadeTrechos}
+              <div
+                className="reader-pagination"
+                role="group"
+                aria-label="Navegação por páginas"
+              >
+                <button
+                  type="button"
+                  className="reader-page-button"
+                  aria-label="Página anterior"
+                  disabled={paginaAtual <= 1}
+                  onClick={() => alterarPagina(paginaAtual - 1)}
+                >
+                  ←
+                </button>
+                <span aria-live="polite">
+                  Página {paginaAtual} de {totalPaginas}
+                  {quantidadeTrechos > 0 && (
+                    <> · Trecho {indiceAtual + 1} de {quantidadeTrechos}</>
+                  )}
                 </span>
-              )}
+                <button
+                  type="button"
+                  className="reader-page-button"
+                  aria-label="Próxima página"
+                  disabled={paginaAtual >= totalPaginas}
+                  onClick={() => alterarPagina(paginaAtual + 1)}
+                >
+                  →
+                </button>
+              </div>
               <button
                 type="button"
-                className="comment-page-button"
-                aria-label={
-                  comentarioLivroEmAndamento
-                    ? 'Gerando e reproduzindo comentário'
-                    : 'Comentar o conteúdo da página atual'
-                }
-                aria-busy={comentarioLivroEmAndamento}
-                disabled={
-                  quantidadeTrechos === 0 ||
-                  temTextoSelecionavel === false ||
-                  humor === 'mudo' ||
-                  estadoLeitura === 'lendo' ||
-                  comentarioLivroEmAndamento
-                }
-                onClick={() => void comentarPaginaAtual()}
+                className="reader-open-button"
+                onClick={() => campoPdfRef.current?.click()}
               >
-                {comentarioLivroEmAndamento ? 'Comentando…' : 'Comentar'}
+                Abrir outro PDF
               </button>
             </div>
 
@@ -1926,153 +1951,132 @@ function App() {
 
         {comentario && humor !== 'mudo' && (
           <aside className="persona-caption" role="status" aria-live="polite">
-            <span className="persona-label">A persona comenta</span>
+            <span className="persona-label">
+              Lector <span aria-hidden="true">•</span>{' '}
+              {humor === 'acida'
+                ? 'Ácida'
+                : humor === 'semFiltro'
+                  ? 'Sem filtro'
+                  : 'Leve'}
+            </span>
             <p>{comentario}</p>
+            <footer className="persona-audio-note">
+              <svg
+                width="22"
+                height="16"
+                viewBox="0 0 22 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M1 8h2l2-5 3 10 3-8 2 6 2-3h2l2 2 2-2"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span>Nota em voz alta</span>
+            </footer>
           </aside>
         )}
       </main>
 
-      <nav className="player-bar" aria-label="Controles do leitor">
-        <div className="player-track-info">
-          <strong>{nomeDoArquivo || 'Abra um PDF para começar'}</strong>
-          {isLoadingAudio ? (
-            <span
-              className="audio-loading"
-              role="status"
-              aria-live="polite"
-              aria-busy="true"
+      {documento && (
+        <nav className="player-bar" aria-label="Controles do leitor">
+          <label className="speed-control">
+            <span className="visually-hidden">Velocidade da leitura</span>
+            <select
+              value={velocidade}
+              aria-label="Velocidade da leitura"
+              onChange={(evento) => alterarVelocidade(evento.target.value)}
             >
-              <span className="audio-loading-spinner" aria-hidden="true" />
-              Carregando áudio...
-            </span>
-          ) : (
-            <span className="player-state" aria-live="polite">
-              {estadoLeitura === 'lendo'
-                ? 'Reproduzindo'
-                : estadoLeitura === 'pausado'
-                  ? 'Pausado'
-                  : 'Pronto para ler'}
-            </span>
-          )}
-        </div>
+              {VELOCIDADES.map((opcao) => (
+                <option key={opcao} value={opcao}>
+                  {opcao === 1
+                    ? '1.0x'
+                    : `${opcao.toLocaleString('pt-BR')}x`}
+                </option>
+              ))}
+            </select>
+          </label>
 
-        <button
-          type="button"
-          className="play-control"
-          aria-label={estadoLeitura === 'lendo' ? 'Pausar leitura' : 'Reproduzir leitura'}
-          aria-pressed={estadoLeitura === 'lendo'}
-          disabled={
-            trechos.length === 0 ||
-            carregando
-          }
-          onClick={() => {
-            if (estadoLeituraRef.current === 'lendo') {
-              pausarLeitura()
-            } else {
-              iniciarLeitura(indiceAtualRef.current)
-            }
-          }}
-        >
-          <span aria-hidden="true" className="player-play-icon">
-            {estadoLeitura === 'lendo' ? 'Ⅱ' : '▶'}
-          </span>
-        </button>
-
-        <div
-          className="player-navigation"
-          role="group"
-          aria-label="Navegação da leitura"
-        >
-          <div
-            className="control-group segment-controls"
-            role="group"
-            aria-label="Navegação por trechos"
-          >
-            <span className="control-label">Trechos</span>
+          <div className="dock-center" role="group" aria-label="Controles de reprodução">
             <button
               type="button"
+              className="dock-skip"
               aria-label="Trecho anterior"
               title="Trecho anterior"
-              disabled={!documento || (paginaAtual === 1 && indiceAtual === 0)}
+              disabled={paginaAtual === 1 && indiceAtual === 0}
               onClick={() => mudarTrecho(-1)}
             >
-              <span aria-hidden="true">⏮</span>
+              <span aria-hidden="true">‹</span>
             </button>
             <button
               type="button"
+              className="play-control"
+              aria-label={estadoLeitura === 'lendo' ? 'Pausar leitura' : 'Reproduzir leitura'}
+              aria-pressed={estadoLeitura === 'lendo'}
+              disabled={trechos.length === 0 || carregando}
+              onClick={() => {
+                if (estadoLeituraRef.current === 'lendo') {
+                  pausarLeitura()
+                } else {
+                  iniciarLeitura(indiceAtualRef.current)
+                }
+              }}
+            >
+              <span aria-hidden="true" className="player-play-icon">
+                {estadoLeitura === 'lendo' ? 'Ⅱ' : '▶'}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="dock-skip"
               aria-label="Próximo trecho"
               title="Próximo trecho"
               disabled={
-                !documento ||
-                (paginaAtual === totalPaginas &&
-                  indiceAtual >= Math.max(quantidadeTrechos - 1, 0))
+                paginaAtual === totalPaginas &&
+                indiceAtual >= Math.max(quantidadeTrechos - 1, 0)
               }
               onClick={() => mudarTrecho(1)}
             >
-              <span aria-hidden="true">⏭</span>
+              <span aria-hidden="true">›</span>
             </button>
           </div>
 
-          <div
-            className="control-group page-controls"
-            role="group"
-            aria-label="Navegação por páginas"
+          <button
+            type="button"
+            className="dock-comment"
+            aria-label={
+              comentarioLivroEmAndamento
+                ? 'Gerando e reproduzindo comentário'
+                : 'Comentar o conteúdo da página atual'
+            }
+            aria-busy={comentarioLivroEmAndamento}
+            disabled={
+              quantidadeTrechos === 0 ||
+              temTextoSelecionavel === false ||
+              humor === 'mudo' ||
+              estadoLeitura === 'lendo' ||
+              comentarioLivroEmAndamento
+            }
+            onClick={() => void comentarPaginaAtual()}
           >
-            <button
-              type="button"
-              aria-label="Página anterior"
-              title="Página anterior"
-              disabled={!documento || paginaAtual <= 1}
-              onClick={() => alterarPagina(paginaAtual - 1)}
-            >
-              <span aria-hidden="true">←</span>
-            </button>
-            <span className="page-count" aria-live="polite">
-              {documento
-                ? `Pág. ${paginaAtual} / ${totalPaginas}`
-                : 'Pág. — / —'}
-            </span>
-            <button
-              type="button"
-              aria-label="Próxima página"
-              title="Próxima página"
-              disabled={!documento || paginaAtual >= totalPaginas}
-              onClick={() => alterarPagina(paginaAtual + 1)}
-            >
-              <span aria-hidden="true">→</span>
-            </button>
-          </div>
-        </div>
+            {comentarioLivroEmAndamento ? 'Comentando…' : 'Comentar'}
+          </button>
 
-        <label className="compact-select">
-          <span>Velocidade</span>
-          <select
-            value={velocidade}
-            aria-label="Velocidade da leitura"
-            onChange={(evento) => alterarVelocidade(evento.target.value)}
-          >
-            {VELOCIDADES.map((opcao) => (
-              <option key={opcao} value={opcao}>
-                {opcao.toLocaleString('pt-BR')}x
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="compact-select humor-select">
-          <span>Humor</span>
-          <select
-            value={humor}
-            aria-label="Humor da persona"
-            onChange={(evento) => alterarHumor(evento.target.value)}
-          >
-            <option value="mudo">Mudo</option>
-            <option value="leve">Leve</option>
-            <option value="acida">Ácida</option>
-            <option value="semFiltro">Sem filtro</option>
-          </select>
-        </label>
-      </nav>
+          <span className="visually-hidden" role="status" aria-live="polite">
+            {isLoadingAudio
+              ? 'Carregando áudio'
+              : estadoLeitura === 'lendo'
+                ? 'Reproduzindo leitura'
+                : estadoLeitura === 'pausado'
+                  ? 'Leitura pausada'
+                  : 'Leitura pronta'}
+          </span>
+        </nav>
+      )}
 
       {modal !== null && (
         <div className="modal-backdrop">
@@ -2246,7 +2250,7 @@ function App() {
                   solicitados são enviados ao Google Gemini. A conta guarda nome,
                   e-mail, senha protegida por hash, preferências e progresso de leitura.
                   A chave Gemini opcional fica somente no armazenamento local do navegador
-                  e é enviada ao Worker apenas no cabeçalho da solicitação Gemini.
+                  e segue ao Worker no cabeçalho <code>X-Gemini-Key</code> para a chamada Gemini.
                 </p>
                 <p>
                   Não informe dados pessoais sensíveis em arquivos ou trechos enviados
@@ -2371,21 +2375,21 @@ function App() {
                   </section>
 
                   <section className="settings-section">
-                    <h3>Minha chave Gemini</h3>
-                    <label>
-                      Google AI Studio (opcional)
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        value={chaveGemini}
-                        onChange={(evento) => setChaveGemini(evento.target.value)}
-                        placeholder="Cole sua chave API"
-                      />
-                    </label>
-                    <p className="field-note">
-                      Guardada somente neste navegador. Usada no envio para o Gemini,
-                      nunca salva na sua conta.
-                    </p>
+                    <h3>Chave de IA (opcional)</h3>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={chaveGemini}
+                      onChange={(evento) => setChaveGemini(evento.target.value)}
+                      placeholder="Cole sua chave API"
+                    />
+                    <button
+                      type="button"
+                      className="inline-link"
+                      onClick={() => setModal('terms')}
+                    >
+                      Ver Termos de Uso
+                    </button>
                   </section>
                   <div className="settings-footer">
                     <button
