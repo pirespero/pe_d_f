@@ -1145,9 +1145,12 @@ function App() {
     }
   }
 
-  useEffect(
-    () => () => {
-      invalidarFalaAtual()
+  useEffect(() => {
+    return () => {
+      tokenUtteranceRef.current += 1
+      controladorTtsRef.current?.abort()
+      cancelarReproducaoRef.current?.()
+      pararAudioTts()
       if (temporizadorSessaoRef.current !== null) {
         window.clearTimeout(temporizadorSessaoRef.current)
       }
@@ -1156,9 +1159,8 @@ function App() {
           console.error('Erro ao liberar o documento PDF:', erroDeLimpeza)
         })
       }
-    },
-    [invalidarFalaAtual],
-  )
+    }
+  }, [])
 
   const quantidadeTrechos = trechos.length
 

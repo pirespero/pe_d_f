@@ -24,7 +24,7 @@ const DB_VERSION = 1;
 
 const WORKER_URL = (import.meta.env.VITE_TTS_WORKER_URL as string | undefined)?.trim() ?? "";
 const ATRASO_RETRY_TTS_MS = 1500;
-const TIMEOUT_FETCH_TTS_MS = 10_000;
+const TIMEOUT_FETCH_TTS_MS = 25_000;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let audioAtual: HTMLAudioElement | null = null;
@@ -229,9 +229,6 @@ export async function obterAudioTts(
         mensagem = await mensagemErroWorker(resp);
       }
     } catch (erro) {
-      if (signal?.aborted) {
-        throw new DOMException("A operação foi abortada.", "AbortError");
-      }
       if (expirou) {
         const erroTimeout = new ErroWorkerTts("timeout", 0);
         console.warn("Worker TTS falhou.", {
@@ -241,6 +238,15 @@ export async function obterAudioTts(
           motivo: erroTimeout.message,
         });
         throw erroTimeout;
+      }
+      if (signal?.aborted) {
+        console.warn("Requisição ao Worker TTS cancelada manualmente.", {
+          pagina: contexto?.pagina,
+          indiceTrecho: contexto?.indiceTrecho,
+          statusHttp: "abort_manual",
+          motivo: "abort_manual_usuario",
+        });
+        throw new DOMException("A operação foi abortada.", "AbortError");
       }
       throw erro;
     } finally {
