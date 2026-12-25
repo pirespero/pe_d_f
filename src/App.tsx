@@ -5,7 +5,6 @@ import PdfPage from './components/PdfPage'
 import { arquivoTemCabecalhoPdf, criarTarefaPdf } from './services/pdf'
 import {
   falarComentarioPersona,
-  obterAudioPersona,
   resetarSessaoPersona,
   sortearComentario,
   type ContextoFala,
@@ -32,7 +31,7 @@ const INTERVALO_PULOS_MS = 15 * 1000
 const VELOCIDADES = [0.75, 1, 1.25, 1.5, 1.75, 2] as const
 const LIMITE_CARACTERES_BLOCO = 1100
 
-type EstadoLeitura = 'parado' | 'lendo' | 'pausado' | 'comentando'
+type EstadoLeitura = 'parado' | 'lendo' | 'pausado'
 type Velocidade = (typeof VELOCIDADES)[number]
 type Tema = 'claro' | 'escuro'
 
@@ -60,20 +59,11 @@ interface Progresso {
   visitadoEm: number
 }
 
-type RetryAudioNeural =
-  | {
-      tipo: 'leitura'
-      pagina: number
-      indice: number
-      textoContinuacao?: string
-    }
-  | {
-      tipo: 'persona'
-      pagina: number
-      indice: number
-      fala: string
-      retomar: boolean
-    }
+interface RetryAudioNeural {
+  pagina: number
+  indice: number
+  textoContinuacao?: string
+}
 
 const PREFERENCIAS_PADRAO: Preferencias = {
   velocidade: 1,
@@ -281,26 +271,19 @@ function App() {
   const controladorComentarioIndependenteRef =
     useRef<AbortController | null>(null)
   const tokenComentarioIndependenteRef = useRef(0)
+  const leituraTtsEmAndamentoRef = useRef(false)
   const cancelarReproducaoRef = useRef<(() => void) | null>(null)
   const retryAudioRef = useRef<RetryAudioNeural | null>(null)
-  const temporizadorComentarioRef = useRef<number | null>(null)
   const temporizadorSessaoRef = useRef<number | null>(null)
   const inicioLeituraRef = useRef<number | null>(null)
   const inicioContinuidadeRef = useRef<number | null>(null)
   const sessaoLongaDisparadaRef = useRef(false)
-  const madrugadaVerificadaRef = useRef(false)
   const paginaRestauradaRef = useRef<number | null>(null)
   const indiceRestauradoRef = useRef(0)
   const lerAposCarregarPaginaRef = useRef(false)
-  const gatilhoAposCarregarRef = useRef<{
-    gatilho: GatilhoFala
-    contexto: ContextoFala
-  } | null>(null)
   const ultimaPaginaAnteriorRef = useRef(false)
   const pulosRecentesRef = useRef<number[]>([])
   const repeticoesRef = useRef<{ indice: number; vezes: number } | null>(null)
-  const retornoComentarioRef = useRef<EstadoLeitura>('parado')
-  const retomarAposComentarioRef = useRef(false)
   const funcaoFalarTrechoRef = useRef<(indice: number) => void>(() => undefined)
   const funcaoIniciarLeituraRef = useRef<(indice: number) => void>(
     () => undefined,
@@ -309,7 +292,6 @@ function App() {
     (
       gatilho: GatilhoFala,
       contexto?: ContextoFala,
-      retomar?: boolean,
     ) => boolean
   >(() => false)
   const funcaoPausarLeituraRef = useRef<() => void>(() => undefined)
@@ -337,14 +319,11 @@ function App() {
     tokenUtteranceRef.current += 1
     controladorTtsRef.current?.abort()
     controladorTtsRef.current = null
+    leituraTtsEmAndamentoRef.current = false
     cancelarReproducaoRef.current?.()
     cancelarReproducaoRef.current = null
     pararAudioTts()
     setIsLoadingAudio(false)
-    if (temporizadorComentarioRef.current !== null) {
-      window.clearTimeout(temporizadorComentarioRef.current)
-      temporizadorComentarioRef.current = null
-    }
   }, [])
 
   function cancelarComentarioIndependente(limparLegenda = true): void {
@@ -356,23 +335,37 @@ function App() {
     }
   }
 
-  function dispararComentarioIndependente(gatilho: GatilhoFala): void {
-    cancelarComentarioIndependente()
-    if (humorRef.current === 'mudo' || !workerTtsConfigurado()) {
-      return
+  function dispararComentarioIndependente(
+    gatilho: GatilhoFala,
+    contexto: ContextoFala = {},
+    falaForcada?: string,
+    ignorarLimites = false,
+  ): boolean {
+    if (
+      humorRef.current === 'mudo' ||
+      !workerTtsConfigurado() ||
+      estadoLeituraRef.current === 'lendo' ||
+      leituraTtsEmAndamentoRef.current
+    ) {
+      return false
     }
 
-    const fala = sortearComentario(
-      gatilho,
-      humorRef.current,
-      {},
-      Date.now(),
-      { ignorarCooldown: true, ignorarLimite: true },
-    )
+    const fala =
+      falaForcada ??
+      sortearComentario(
+        gatilho,
+        humorRef.current,
+        contexto,
+        Date.now(),
+        ignorarLimites
+          ? { ignorarCooldown: true, ignorarLimite: true }
+          : {},
+      )
     if (fala === null) {
-      return
+      return false
     }
 
+    cancelarComentarioIndependente(false)
     const token = tokenComentarioIndependenteRef.current
     const controlador = new AbortController()
     controladorComentarioIndependenteRef.current = controlador
@@ -405,6 +398,7 @@ function App() {
           setComentario('')
         }
       })
+    return true
   }
 
   const salvarProgresso = useCallback((pagina: number, indice: number) => {
@@ -443,143 +437,8 @@ function App() {
   function dispararPersona(
     gatilho: GatilhoFala,
     contexto: ContextoFala = {},
-    retomar = estadoLeituraRef.current === 'lendo',
-    falaRepetida?: string,
   ): boolean {
-    if (
-      humorRef.current === 'mudo' ||
-      estadoLeituraRef.current === 'comentando' ||
-      !workerTtsConfigurado()
-    ) {
-      return false
-    }
-
-    const fala =
-      falaRepetida ?? sortearComentario(gatilho, humorRef.current, contexto)
-    if (fala === null) {
-      return false
-    }
-
-    cancelarComentarioIndependente(false)
-    retornoComentarioRef.current =
-      estadoLeituraRef.current === 'lendo'
-        ? 'lendo'
-        : estadoLeituraRef.current
-    retomarAposComentarioRef.current = retomar
-    invalidarFalaAtual()
-    atualizarEstado('comentando')
-    setComentario(fala)
-    setErroAudioNeural('')
-    retryAudioRef.current = null
-
-    const token = ++tokenUtteranceRef.current
-    const aoTerminar = () => {
-      if (token !== tokenUtteranceRef.current) {
-        return
-      }
-      temporizadorComentarioRef.current = window.setTimeout(() => {
-        if (token !== tokenUtteranceRef.current) {
-          return
-        }
-        temporizadorComentarioRef.current = null
-        setComentario('')
-        const retomarLeitura = retomarAposComentarioRef.current
-        const estadoAnterior = retornoComentarioRef.current
-        atualizarEstado(retomarLeitura ? 'lendo' : estadoAnterior)
-        if (retomarLeitura) {
-          funcaoFalarTrechoRef.current(indiceAtualRef.current)
-        }
-      }, 350)
-    }
-    const controlador = new AbortController()
-    controladorTtsRef.current = controlador
-    setIsLoadingAudio(true)
-    void obterAudioPersona(fala, controlador.signal, {
-      pagina: paginaAtualRef.current,
-      indiceTrecho: indiceAtualRef.current + 1,
-    })
-      .then(({ blob }) => {
-        if (token !== tokenUtteranceRef.current) {
-          return
-        }
-        controladorTtsRef.current = null
-        return new Promise<void>((resolve, reject) => {
-          let concluido = false
-          const finalizar = () => {
-            if (!concluido) {
-              concluido = true
-              cancelarReproducaoRef.current = null
-              resolve()
-            }
-          }
-          cancelarReproducaoRef.current = finalizar
-          void tocarBlobAudio({
-            blob,
-            velocidade: 1,
-            onInicio: () => {
-              if (token !== tokenUtteranceRef.current) {
-                return
-              }
-              setErroAudioNeural('')
-              retryAudioRef.current = null
-              setIsLoadingAudio(false)
-            },
-            onFim: () => {
-              finalizar()
-              aoTerminar()
-            },
-            onErro: (erroAudio) => {
-              if (!concluido) {
-                concluido = true
-                cancelarReproducaoRef.current = null
-                reject(erroAudio)
-              }
-            },
-          })
-        })
-      })
-      .catch((erroAudio: unknown) => {
-        if (token !== tokenUtteranceRef.current) {
-          return
-        }
-        controladorTtsRef.current = null
-        if (erroAudio instanceof Error && erroAudio.name === 'AbortError') {
-          return
-        }
-        const statusHttp =
-          erroAudio instanceof ErroWorkerTts
-            ? erroAudio.status
-            : 'indisponível'
-        const motivo =
-          erroAudio instanceof Error ? erroAudio.message : String(erroAudio)
-        console.warn('Falha no áudio neural da persona.', {
-          pagina: paginaAtualRef.current,
-          indiceTrecho: indiceAtualRef.current + 1,
-          statusHttp: motivo === 'timeout' ? 'timeout' : statusHttp,
-          motivo,
-        })
-        pararAudioTts()
-        setComentario('')
-        setIsLoadingAudio(false)
-        setErroAudioNeural('Não foi possível carregar o áudio neural neste momento.')
-        retryAudioRef.current =
-          trechosRef.current.length > 0
-            ? {
-                tipo: 'persona',
-                pagina: paginaAtualRef.current,
-                indice: indiceAtualRef.current,
-                fala,
-                retomar: retomarAposComentarioRef.current,
-              }
-            : null
-        atualizarEstado('pausado')
-      })
-      .finally(() => {
-        if (token === tokenUtteranceRef.current) {
-          setIsLoadingAudio(false)
-        }
-      })
-    return true
+    return dispararComentarioIndependente(gatilho, contexto)
   }
 
   useEffect(() => {
@@ -598,7 +457,7 @@ function App() {
     const decorrido = Date.now() - inicioContinuidadeRef.current
     temporizadorSessaoRef.current = window.setTimeout(() => {
       sessaoLongaDisparadaRef.current = true
-      funcaoDispararPersonaRef.current('sessaoLonga', {}, true)
+      funcaoDispararPersonaRef.current('sessaoLonga')
     }, Math.max(TEMPO_SESSAO_LONGA_MS - decorrido, 0))
   }
 
@@ -647,6 +506,7 @@ function App() {
     const paginaSolicitada = paginaAtualRef.current
     const controlador = new AbortController()
     controladorTtsRef.current = controlador
+    leituraTtsEmAndamentoRef.current = true
 
     setIsLoadingAudio(true)
     void obterAudioTts(bloco.texto, 'leitura', controlador.signal, {
@@ -658,6 +518,7 @@ function App() {
           return
         }
         controladorTtsRef.current = null
+        leituraTtsEmAndamentoRef.current = false
         return new Promise<void>((resolve, reject) => {
           let concluido = false
           const finalizar = () => {
@@ -714,10 +575,11 @@ function App() {
         }
       })
       .catch((erroAudio: unknown) => {
-        controladorTtsRef.current = null
         if (token !== tokenUtteranceRef.current) {
           return
         }
+        controladorTtsRef.current = null
+        leituraTtsEmAndamentoRef.current = false
         setIsLoadingAudio(false)
         if (erroAudio instanceof Error && erroAudio.name === 'AbortError') {
           return
@@ -746,7 +608,6 @@ function App() {
           'Não foi possível carregar o áudio neural neste momento.',
         )
         retryAudioRef.current = {
-          tipo: 'leitura',
           pagina: paginaSolicitada,
           indice,
           ...(textoContinuacao !== undefined ? { textoContinuacao } : {}),
@@ -754,6 +615,7 @@ function App() {
       })
       .finally(() => {
         if (token === tokenUtteranceRef.current) {
+          leituraTtsEmAndamentoRef.current = false
           setIsLoadingAudio(false)
         }
       })
@@ -772,10 +634,6 @@ function App() {
     retryAudioRef.current = null
     setErroAudioNeural('')
     setComentario('')
-    if (tentativa.tipo === 'persona') {
-      dispararPersona('madrugada', {}, tentativa.retomar, tentativa.fala)
-      return
-    }
     atualizarIndice(tentativa.indice)
     atualizarEstado('lendo')
     iniciarBlocoTts(tentativa.indice, tentativa.textoContinuacao)
@@ -825,16 +683,7 @@ function App() {
     inicioContinuidadeRef.current ??= Date.now()
     agendarAlertaSessaoLonga()
 
-    let gatilhoInicio: GatilhoFala = 'inicioLeitura'
-    if (!madrugadaVerificadaRef.current) {
-      madrugadaVerificadaRef.current = true
-      const hora = new Date().getHours()
-      if (hora >= 0 && hora < 5) {
-        gatilhoInicio = 'madrugada'
-      }
-    }
     funcaoFalarTrechoRef.current(indiceSeguro)
-    dispararComentarioIndependente(gatilhoInicio)
   }
 
   useEffect(() => {
@@ -902,8 +751,7 @@ function App() {
       album: `Página ${paginaAtual} de ${totalPaginas}`,
     })
     mediaSession.playbackState =
-      (estadoLeitura === 'lendo' || estadoLeitura === 'comentando') &&
-      !isLoadingAudio
+      estadoLeitura === 'lendo' && !isLoadingAudio
         ? 'playing'
         : estadoLeitura === 'parado'
           ? 'none'
@@ -940,22 +788,9 @@ function App() {
 
       if (lerAposCarregarPaginaRef.current && encontrados.length > 0) {
         lerAposCarregarPaginaRef.current = false
-        const gatilhoPendente = gatilhoAposCarregarRef.current
-        gatilhoAposCarregarRef.current = null
-        if (
-          gatilhoPendente !== null &&
-          funcaoDispararPersonaRef.current(
-            gatilhoPendente.gatilho,
-            gatilhoPendente.contexto,
-            true,
-          )
-        ) {
-          return
-        }
         window.setTimeout(() => funcaoIniciarLeituraRef.current(indice), 0)
       } else if (encontrados.length === 0) {
         lerAposCarregarPaginaRef.current = false
-        gatilhoAposCarregarRef.current = null
       }
     },
     [atualizarIndice],
@@ -973,14 +808,6 @@ function App() {
     invalidarFalaAtual()
     retryAudioRef.current = null
     setErroAudioNeural('')
-    if (estadoLeituraRef.current === 'comentando') {
-      setComentario('')
-      atualizarEstado(
-        retornoComentarioRef.current === 'lendo'
-          ? 'pausado'
-          : retornoComentarioRef.current,
-      )
-    }
     if (estadoLeituraRef.current === 'lendo') {
       atualizarEstado('pausado')
       inicioContinuidadeRef.current = null
@@ -1046,6 +873,7 @@ function App() {
     if (estadoLeituraRef.current !== 'lendo') {
       return
     }
+    const requisicaoLeituraAtiva = leituraTtsEmAndamentoRef.current
     const duracao = inicioLeituraRef.current
       ? Date.now() - inicioLeituraRef.current
       : Number.POSITIVE_INFINITY
@@ -1063,7 +891,14 @@ function App() {
       : duracao < TEMPO_DESISTENCIA_MS
         ? 'desistenciaRapida'
         : 'pausaLeitura'
-    dispararComentarioIndependente(gatilhoPausa)
+    if (!requisicaoLeituraAtiva) {
+      dispararComentarioIndependente(
+        gatilhoPausa,
+        {},
+        undefined,
+        true,
+      )
+    }
   }
 
   function mudarTrecho(direcao: -1 | 1): void {
@@ -1087,24 +922,12 @@ function App() {
     }
 
     if (direcao > 0 && paginaAtualRef.current < totalPaginasRef.current) {
-      const pulou = registrarPulo()
+      registrarPulo()
       alterarPagina(paginaAtualRef.current + 1, true)
-      if (pulou) {
-        gatilhoAposCarregarRef.current = {
-          gatilho: 'pulouBloco',
-          contexto: {},
-        }
-      }
     } else if (direcao < 0 && paginaAtualRef.current > 1) {
-      const repetiu = registrarRepeticao(0)
+      registrarRepeticao(0)
       ultimaPaginaAnteriorRef.current = true
       alterarPagina(paginaAtualRef.current - 1, true)
-      if (repetiu) {
-        gatilhoAposCarregarRef.current = {
-          gatilho: 'pausaRepetida',
-          contexto: {},
-        }
-      }
     }
   }
 
@@ -1132,8 +955,6 @@ function App() {
     inicioLeituraRef.current = null
     inicioContinuidadeRef.current = null
     sessaoLongaDisparadaRef.current = false
-    madrugadaVerificadaRef.current = false
-    gatilhoAposCarregarRef.current = null
     if (temporizadorSessaoRef.current !== null) {
       window.clearTimeout(temporizadorSessaoRef.current)
       temporizadorSessaoRef.current = null
@@ -1249,11 +1070,11 @@ function App() {
           (Date.now() - progresso.visitadoEm) / (24 * 60 * 60 * 1000),
         )
         if (dias >= 2) {
-          dispararPersona('retomadaAtrasada', { dias }, false)
+          dispararPersona('retomadaAtrasada', { dias })
         }
       }
       if (carregado.numPages > 200) {
-        dispararPersona('livroGrande', { paginas: carregado.numPages }, false)
+        dispararPersona('livroGrande', { paginas: carregado.numPages })
       }
     } catch (erroDeLeitura) {
       if (selecaoAtual !== selecaoArquivoRef.current) {
@@ -1283,9 +1104,7 @@ function App() {
     }
     setVelocidade(selecionada)
     velocidadeRef.current = selecionada
-    if (estadoLeituraRef.current !== 'comentando') {
-      atualizarVelocidadeAudio(selecionada)
-    }
+    atualizarVelocidadeAudio(selecionada)
     salvarPreferenciasAtuais()
 
     const estavaLendo = estadoLeituraRef.current === 'lendo'
@@ -1294,7 +1113,6 @@ function App() {
         dispararPersona(
           'velocidadeAlta',
           { velocidade: selecionada },
-          estavaLendo,
         )
       ) {
         return
@@ -1329,16 +1147,6 @@ function App() {
     salvarPreferenciasAtuais()
     if (novoHumor === 'mudo') {
       cancelarComentarioIndependente()
-    }
-    if (novoHumor === 'mudo' && estadoLeituraRef.current === 'comentando') {
-      const retomar = retomarAposComentarioRef.current
-      const estadoAnterior = retornoComentarioRef.current
-      invalidarFalaAtual()
-      setComentario('')
-      atualizarEstado(retomar ? 'lendo' : estadoAnterior)
-      if (retomar) {
-        funcaoFalarTrechoRef.current(indiceAtualRef.current)
-      }
     }
   }
 
@@ -1518,11 +1326,9 @@ function App() {
             <span className="player-state" aria-live="polite">
               {estadoLeitura === 'lendo'
                 ? 'Reproduzindo'
-                : estadoLeitura === 'comentando'
-                  ? 'Comentário da persona'
-                  : estadoLeitura === 'pausado'
-                    ? 'Pausado'
-                    : 'Pronto para ler'}
+                : estadoLeitura === 'pausado'
+                  ? 'Pausado'
+                  : 'Pronto para ler'}
             </span>
           )}
         </div>
@@ -1546,7 +1352,6 @@ function App() {
           aria-pressed={estadoLeitura === 'lendo'}
           disabled={
             trechos.length === 0 ||
-            estadoLeitura === 'comentando' ||
             carregando
           }
           onClick={() => {

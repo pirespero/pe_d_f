@@ -30,11 +30,79 @@ let dbPromise: Promise<IDBDatabase | null> | null = null;
 let audioAtual: HTMLAudioElement | null = null;
 let objectUrlAtual: string | null = null;
 let audiosPersonaAtivos = 0;
+let requisicaoWorkerAtiva: {
+  tipo: TipoFalaTts;
+  controlador: AbortController;
+  terminou: Promise<void>;
+  concluir: () => void;
+} | null = null;
 
 function atualizarVolumeAudioLeitura(): void {
   if (audioAtual) {
     audioAtual.volume = audiosPersonaAtivos > 0 ? 0.35 : 1;
   }
+}
+
+function aguardarRequisicaoWorker(
+  requisicao: NonNullable<typeof requisicaoWorkerAtiva>,
+  signal: AbortSignal,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const limparListener = () => signal.removeEventListener("abort", aoAbortar);
+    const aoAbortar = () => {
+      limparListener();
+      reject(new DOMException("A operação foi abortada.", "AbortError"));
+    };
+
+    if (signal.aborted) {
+      aoAbortar();
+      return;
+    }
+
+    signal.addEventListener("abort", aoAbortar, { once: true });
+    requisicao.terminou.then(() => {
+      limparListener();
+      resolve();
+    });
+  });
+}
+
+async function reservarWorker(
+  tipo: TipoFalaTts,
+  signal: AbortSignal,
+  controlador: AbortController,
+): Promise<() => void> {
+  while (requisicaoWorkerAtiva !== null) {
+    const ativa = requisicaoWorkerAtiva;
+    if (tipo === "persona") {
+      throw new DOMException(
+        "A síntese do PDF tem prioridade sobre comentários.",
+        "AbortError",
+      );
+    }
+    if (ativa.tipo === "persona") {
+      ativa.controlador.abort();
+    }
+    await aguardarRequisicaoWorker(ativa, signal);
+  }
+
+  if (signal.aborted) {
+    throw new DOMException("A operação foi abortada.", "AbortError");
+  }
+
+  let concluir = () => {};
+  const terminou = new Promise<void>((resolve) => {
+    concluir = resolve;
+  });
+  const requisicao = { tipo, controlador, terminou, concluir };
+  requisicaoWorkerAtiva = requisicao;
+
+  return () => {
+    if (requisicaoWorkerAtiva === requisicao) {
+      requisicaoWorkerAtiva = null;
+    }
+    concluir();
+  };
 }
 
 function abrirDb(): Promise<IDBDatabase | null> {
@@ -222,8 +290,14 @@ export async function obterAudioTts(
       expirou = true;
       controlador.abort();
     }, TIMEOUT_FETCH_TTS_MS);
+    let liberarWorker: (() => void) | null = null;
 
     try {
+      liberarWorker = await reservarWorker(
+        tipo,
+        controlador.signal,
+        controlador,
+      );
       resp = await fetch(WORKER_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -259,6 +333,7 @@ export async function obterAudioTts(
     } finally {
       window.clearTimeout(temporizador);
       signal?.removeEventListener("abort", abortarPorSinal);
+      liberarWorker?.();
     }
 
     if (signal?.aborted) {
@@ -273,7 +348,9 @@ export async function obterAudioTts(
       statusHttp: resp.status,
       motivo: mensagem,
     });
-    const podeRepetir = resp.status === 429 || (resp.status >= 500 && resp.status <= 599);
+    const podeRepetir =
+      tipo === "leitura" &&
+      (resp.status === 429 || (resp.status >= 500 && resp.status <= 599));
     if (!podeRepetir || tentativa >= 1) {
       throw new ErroWorkerTts(
         resp.status === 429 ? `QUOTA_EXCEDIDA: ${mensagem}` : mensagem,
