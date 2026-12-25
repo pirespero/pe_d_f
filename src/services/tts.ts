@@ -311,6 +311,94 @@ export function workerTtsConfigurado(): boolean {
   return WORKER_URL.length > 0;
 }
 
+export async function obterComentarioDoWorker(
+  texto: string,
+  humor: string,
+  titulo?: string,
+  signal?: AbortSignal,
+  contexto?: { pagina: number; indiceTrecho: number },
+): Promise<string> {
+  const limpo = texto.trim();
+  if (!limpo) {
+    throw new Error("Texto vazio para comentário.");
+  }
+  if (!WORKER_URL) {
+    throw new Error("VITE_TTS_WORKER_URL não configurada.");
+  }
+  if (signal?.aborted) {
+    throw new DOMException("A operação foi abortada.", "AbortError");
+  }
+
+  const controlador = new AbortController();
+  let expirou = false;
+  const abortarPorSinal = () => controlador.abort();
+  signal?.addEventListener("abort", abortarPorSinal, { once: true });
+  const temporizador = window.setTimeout(() => {
+    expirou = true;
+    controlador.abort();
+  }, TIMEOUT_FETCH_TTS_MS);
+  let liberarWorker: (() => void) | null = null;
+
+  try {
+    liberarWorker = await reservarWorker(
+      "persona",
+      controlador.signal,
+      controlador,
+    );
+    const resposta = await fetch(
+      `${WORKER_URL.replace(/\/+$/, "")}/comentar`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ texto: limpo, humor, titulo }),
+        signal: controlador.signal,
+      },
+    );
+    const dados = (await resposta.json()) as {
+      comentario?: unknown;
+      erro?: unknown;
+    };
+    if (!resposta.ok) {
+      const mensagem =
+        typeof dados.erro === "string"
+          ? dados.erro
+          : `Resposta HTTP ${resposta.status}.`;
+      throw new ErroWorkerTts(mensagem, resposta.status);
+    }
+    if (typeof dados.comentario !== "string" || !dados.comentario.trim()) {
+      throw new ErroWorkerTts("Resposta sem comentário.", resposta.status);
+    }
+    return dados.comentario.trim();
+  } catch (erro) {
+    if (expirou) {
+      const erroTimeout = new ErroWorkerTts("timeout", 0);
+      console.warn("Worker /comentar excedeu o timeout.", {
+        pagina: contexto?.pagina,
+        indiceTrecho: contexto?.indiceTrecho,
+        statusHttp: "timeout",
+      });
+      throw erroTimeout;
+    }
+    if (signal?.aborted) {
+      throw new DOMException("A operação foi abortada.", "AbortError");
+    }
+    if (erro instanceof Error && erro.name === "AbortError") {
+      throw erro;
+    }
+    console.warn("Worker /comentar falhou.", {
+      pagina: contexto?.pagina,
+      indiceTrecho: contexto?.indiceTrecho,
+      statusHttp: erro instanceof ErroWorkerTts ? erro.status : "indisponível",
+      motivo: erro instanceof Error ? erro.message : String(erro),
+    });
+    throw erro;
+  } finally {
+    window.clearTimeout(temporizador);
+    signal?.removeEventListener("abort", abortarPorSinal);
+    liberarWorker?.();
+  }
+}
+
 export async function obterAudioTts(
   texto: string,
   tipo: TipoFalaTts,

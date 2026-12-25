@@ -6,10 +6,12 @@ import {
   type HumorPersona,
 } from './falas'
 import {
+  obterComentarioDoWorker,
   obterAudioTts,
   obterAudioTtsCacheado,
   tocarBlobAudioIndependente,
 } from './tts'
+import { limparTexto } from './textProcessing'
 
 export type { ContextoFala, GatilhoFala } from './falas'
 
@@ -68,6 +70,111 @@ export async function falarComentarioPersona(
   opcoes.aoIniciar?.()
   await tocarBlobAudioIndependente(blob, opcoes.signal)
   return true
+}
+
+interface OpcoesComentarioLivro {
+  humor: HumorPersona
+  titulo?: string
+  signal?: AbortSignal
+  contexto?: { pagina: number; indiceTrecho: number }
+  aoPreparar?: (comentario: string) => void
+}
+
+const PREFIXO_CACHE_COMENTARIO = 'pe-d-f:comentario:'
+const comentariosContextuaisMemoria = new Map<string, string>()
+const LIMITE_CACHE_COMENTARIO_MEMORIA = 64
+
+async function gerarChaveComentarioLivro(
+  texto: string,
+  humor: HumorPersona,
+  titulo: string,
+): Promise<string> {
+  const conteudo = JSON.stringify([texto, humor, titulo])
+  const hash = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(conteudo),
+  )
+  const hexadecimal = Array.from(new Uint8Array(hash))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+  return `${PREFIXO_CACHE_COMENTARIO}${hexadecimal}`
+}
+
+function lerComentarioLivroCache(chave: string): string | null {
+  const emMemoria = comentariosContextuaisMemoria.get(chave)
+  if (emMemoria) {
+    return emMemoria
+  }
+  try {
+    const salvo = localStorage.getItem(chave)
+    if (salvo && salvo.length <= 260) {
+      comentariosContextuaisMemoria.set(chave, salvo)
+      return salvo
+    }
+  } catch (erro) {
+    console.warn('Não foi possível ler o cache local de comentários.', erro)
+  }
+  return null
+}
+
+function salvarComentarioLivroCache(chave: string, comentario: string): void {
+  comentariosContextuaisMemoria.delete(chave)
+  comentariosContextuaisMemoria.set(chave, comentario)
+  if (comentariosContextuaisMemoria.size > LIMITE_CACHE_COMENTARIO_MEMORIA) {
+    const chaveMaisAntiga = comentariosContextuaisMemoria.keys().next().value
+    if (chaveMaisAntiga !== undefined) {
+      comentariosContextuaisMemoria.delete(chaveMaisAntiga)
+    }
+  }
+  try {
+    localStorage.setItem(chave, comentario)
+  } catch (erro) {
+    console.warn('Não foi possível persistir o cache local de comentários.', erro)
+  }
+}
+
+export async function falarSobreTrechoDoLivro(
+  textoDaPagina: string,
+  opcoes: OpcoesComentarioLivro,
+): Promise<void> {
+  const trechoLimpo = limparTexto(textoDaPagina).slice(0, 500)
+  if (!trechoLimpo) {
+    throw new Error('Não há texto para comentar nesta página.')
+  }
+  if (opcoes.humor === 'mudo') {
+    throw new Error('A persona está desativada.')
+  }
+
+  const titulo = opcoes.titulo?.trim().slice(0, 120) ?? ''
+  const chave = await gerarChaveComentarioLivro(
+    trechoLimpo,
+    opcoes.humor,
+    titulo,
+  )
+  let comentario = lerComentarioLivroCache(chave)
+  if (comentario === null) {
+    comentario = await obterComentarioDoWorker(
+      trechoLimpo,
+      opcoes.humor,
+      titulo,
+      opcoes.signal,
+      opcoes.contexto,
+    )
+    salvarComentarioLivroCache(chave, comentario)
+  }
+
+  const { blob } = await obterAudioTts(
+    comentario,
+    'persona',
+    opcoes.signal,
+    opcoes.contexto,
+    `humor:${opcoes.humor}`,
+  )
+  if (opcoes.signal?.aborted) {
+    return
+  }
+  opcoes.aoPreparar?.(comentario)
+  await tocarBlobAudioIndependente(blob, opcoes.signal)
 }
 
 const COOLDOWN_MS = 45_000

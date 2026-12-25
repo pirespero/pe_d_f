@@ -5,12 +5,13 @@ import PdfPage from './components/PdfPage'
 import { arquivoTemCabecalhoPdf, criarTarefaPdf } from './services/pdf'
 import {
   falarComentarioPersona,
+  falarSobreTrechoDoLivro,
   resetarSessaoPersona,
   sortearComentario,
   type ContextoFala,
   type GatilhoFala,
 } from './services/persona'
-import { type TrechoPdf } from './services/textProcessing'
+import { limparTexto, type TrechoPdf } from './services/textProcessing'
 import { type HumorPersona } from './services/falas'
 import {
   atualizarVelocidadeAudio,
@@ -45,7 +46,6 @@ interface BlocoLeitura {
   fim: number
   texto: string
   frases: FraseNoBloco[]
-  continuacao?: string
 }
 
 interface Preferencias {
@@ -62,7 +62,6 @@ interface Progresso {
 interface RetryAudioNeural {
   pagina: number
   indice: number
-  textoContinuacao?: string
 }
 
 interface OpcoesDisparoPersona {
@@ -149,33 +148,10 @@ function chaveLegadaDoProgresso(
 function criarBlocoLeitura(
   trechos: readonly TrechoPdf[],
   inicio: number,
-  textoContinuacao?: string,
 ): BlocoLeitura | null {
   const frases: FraseNoBloco[] = []
-  let texto = textoContinuacao ?? ''
+  let texto = ''
   let indice = inicio
-  let continuacao: string | undefined
-
-  if (textoContinuacao !== undefined) {
-    const limite = textoContinuacao.lastIndexOf(' ', LIMITE_CARACTERES_BLOCO)
-    const pontoDeCorte =
-      textoContinuacao.length > LIMITE_CARACTERES_BLOCO
-        ? limite > 0
-          ? limite
-          : LIMITE_CARACTERES_BLOCO
-        : textoContinuacao.length
-    texto = textoContinuacao.slice(0, pontoDeCorte)
-    continuacao = textoContinuacao.slice(pontoDeCorte).trim()
-    frases.push({ indice, fim: texto.length })
-    indice += 1
-    return {
-      inicio,
-      fim: indice,
-      texto,
-      frases,
-      ...(continuacao ? { continuacao } : {}),
-    }
-  }
 
   while (indice < trechos.length) {
     const trecho = trechos[indice]
@@ -192,23 +168,15 @@ function criarBlocoLeitura(
       break
     }
 
-    if (texto === '' && trecho.textoLimpo.length > LIMITE_CARACTERES_BLOCO) {
-      const limite = trecho.textoLimpo.lastIndexOf(' ', LIMITE_CARACTERES_BLOCO)
-      const pontoDeCorte =
-        limite > 0 ? limite : LIMITE_CARACTERES_BLOCO
-      texto = trecho.textoLimpo.slice(0, pontoDeCorte)
-      continuacao = trecho.textoLimpo.slice(pontoDeCorte).trim()
-      frases.push({ indice, fim: texto.length })
-      indice += 1
-      break
-    }
-
     texto += `${separador}${trecho.textoLimpo}`
     frases.push({
       indice,
       fim: texto.length,
     })
     indice += 1
+    if (texto.length >= LIMITE_CARACTERES_BLOCO) {
+      break
+    }
   }
 
   return frases.length === 0
@@ -218,7 +186,6 @@ function criarBlocoLeitura(
         fim: indice,
         texto,
         frases,
-        ...(continuacao ? { continuacao } : {}),
       }
 }
 
@@ -251,6 +218,8 @@ function App() {
     preferenciasIniciais.preferencias.humor,
   )
   const [comentario, setComentario] = useState('')
+  const [comentarioLivroEmAndamento, setComentarioLivroEmAndamento] =
+    useState(false)
   const [mensagem, setMensagem] = useState('')
   const [erro, setErro] = useState('')
   const [carregando, setCarregando] = useState(false)
@@ -278,6 +247,8 @@ function App() {
   const controladorComentarioIndependenteRef =
     useRef<AbortController | null>(null)
   const tokenComentarioIndependenteRef = useRef(0)
+  const controladorComentarioLivroRef = useRef<AbortController | null>(null)
+  const tokenComentarioLivroRef = useRef(0)
   const leituraTtsEmAndamentoRef = useRef(false)
   const cancelarReproducaoRef = useRef<(() => void) | null>(null)
   const retryAudioRef = useRef<RetryAudioNeural | null>(null)
@@ -341,6 +312,75 @@ function App() {
     controladorComentarioIndependenteRef.current = null
     if (limparLegenda) {
       setComentario('')
+    }
+  }
+
+  function cancelarComentarioLivro(): void {
+    tokenComentarioLivroRef.current += 1
+    controladorComentarioLivroRef.current?.abort()
+    controladorComentarioLivroRef.current = null
+    setComentarioLivroEmAndamento(false)
+  }
+
+  async function comentarPaginaAtual(): Promise<void> {
+    if (
+      documentoRef.current === null ||
+      trechosRef.current.length === 0 ||
+      humorRef.current === 'mudo' ||
+      estadoLeituraRef.current === 'lendo' ||
+      leituraTtsEmAndamentoRef.current
+    ) {
+      return
+    }
+
+    const textoPagina = limparTexto(
+      trechosRef.current.map((trecho) => trecho.textoLimpo).join(' '),
+    ).slice(0, 500)
+    if (!textoPagina) {
+      return
+    }
+
+    cancelarComentarioIndependente()
+    cancelarComentarioLivro()
+    const token = ++tokenComentarioLivroRef.current
+    const controlador = new AbortController()
+    controladorComentarioLivroRef.current = controlador
+    setComentarioLivroEmAndamento(true)
+
+    try {
+      await falarSobreTrechoDoLivro(textoPagina, {
+        humor: humorRef.current,
+        titulo: nomeDoArquivo,
+        signal: controlador.signal,
+        contexto: {
+          pagina: paginaAtualRef.current,
+          indiceTrecho: indiceAtualRef.current + 1,
+        },
+        aoPreparar: (texto) => {
+          if (token === tokenComentarioLivroRef.current) {
+            setComentario(texto)
+          }
+        },
+      })
+    } catch (erroComentario: unknown) {
+      if (
+        token === tokenComentarioLivroRef.current &&
+        !(erroComentario instanceof Error && erroComentario.name === 'AbortError')
+      ) {
+        console.warn('Não foi possível gerar o comentário contextual.', {
+          pagina: paginaAtualRef.current,
+          motivo:
+            erroComentario instanceof Error
+              ? erroComentario.message
+              : String(erroComentario),
+        })
+      }
+    } finally {
+      if (token === tokenComentarioLivroRef.current) {
+        controladorComentarioLivroRef.current = null
+        setComentarioLivroEmAndamento(false)
+        setComentario('')
+      }
     }
   }
 
@@ -516,13 +556,9 @@ function App() {
     }
   }
 
-  function iniciarBlocoTts(indice: number, textoContinuacao?: string): void {
+  function iniciarBlocoTts(indice: number): void {
     retryAudioRef.current = null
-    const bloco = criarBlocoLeitura(
-      trechosRef.current,
-      indice,
-      textoContinuacao,
-    )
+    const bloco = criarBlocoLeitura(trechosRef.current, indice)
     if (bloco === null) {
       setIsLoadingAudio(false)
       atualizarEstado('pausado')
@@ -594,11 +630,7 @@ function App() {
         const ultimoIndice = bloco.fim - 1
         atualizarIndice(ultimoIndice)
         salvarProgresso(paginaAtualRef.current, ultimoIndice)
-        if (bloco.continuacao !== undefined) {
-          iniciarBlocoTts(ultimoIndice, bloco.continuacao)
-        } else {
-          avancarAposTrecho(ultimoIndice)
-        }
+        avancarAposTrecho(ultimoIndice)
       })
       .catch((erroAudio: unknown) => {
         if (token !== tokenUtteranceRef.current) {
@@ -636,7 +668,6 @@ function App() {
         retryAudioRef.current = {
           pagina: paginaSolicitada,
           indice,
-          ...(textoContinuacao !== undefined ? { textoContinuacao } : {}),
         }
       })
       .finally(() => {
@@ -662,7 +693,7 @@ function App() {
     setComentario('')
     atualizarIndice(tentativa.indice)
     atualizarEstado('lendo')
-    iniciarBlocoTts(tentativa.indice, tentativa.textoContinuacao)
+    iniciarBlocoTts(tentativa.indice)
   }
 
   function iniciarFalaDoTrecho(
@@ -697,6 +728,7 @@ function App() {
       Math.min(indice, trechosRef.current.length - 1),
     )
     cancelarComentarioIndependente()
+    cancelarComentarioLivro()
     invalidarFalaAtual()
     atualizarIndice(indiceSeguro)
     atualizarEstado('lendo')
@@ -843,6 +875,7 @@ function App() {
       return
     }
     cancelarComentarioIndependente()
+    cancelarComentarioLivro()
     invalidarFalaAtual()
     retryAudioRef.current = null
     setErroAudioNeural('')
@@ -981,6 +1014,7 @@ function App() {
     setMensagem('')
     setNomeDoArquivo('')
     setComentario('')
+    cancelarComentarioLivro()
     setDocumento(null)
     setTrechos([])
     trechosRef.current = []
@@ -1187,6 +1221,7 @@ function App() {
     setHumor(novoHumor)
     humorRef.current = novoHumor
     salvarPreferenciasAtuais()
+    cancelarComentarioLivro()
     cancelarComentarioIndependente()
     if (novoHumor === 'mudo') {
       return
@@ -1200,6 +1235,8 @@ function App() {
       controladorTtsRef.current?.abort()
       tokenComentarioIndependenteRef.current += 1
       controladorComentarioIndependenteRef.current?.abort()
+      tokenComentarioLivroRef.current += 1
+      controladorComentarioLivroRef.current?.abort()
       cancelarReproducaoRef.current?.()
       pararAudioTts()
       if (temporizadorSessaoRef.current !== null) {
@@ -1340,6 +1377,26 @@ function App() {
                   Trecho {indiceAtual + 1} de {quantidadeTrechos}
                 </span>
               )}
+              <button
+                type="button"
+                className="comment-page-button"
+                aria-label={
+                  comentarioLivroEmAndamento
+                    ? 'Gerando e reproduzindo comentário'
+                    : 'Comentar o conteúdo da página atual'
+                }
+                aria-busy={comentarioLivroEmAndamento}
+                disabled={
+                  quantidadeTrechos === 0 ||
+                  temTextoSelecionavel === false ||
+                  humor === 'mudo' ||
+                  estadoLeitura === 'lendo' ||
+                  comentarioLivroEmAndamento
+                }
+                onClick={() => void comentarPaginaAtual()}
+              >
+                {comentarioLivroEmAndamento ? 'Comentando…' : 'Comentar'}
+              </button>
             </div>
 
             {temTextoSelecionavel === false && (

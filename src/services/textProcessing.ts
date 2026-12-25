@@ -58,7 +58,9 @@ interface TextoPdfItem {
 
 export function limparTexto(texto: string): string {
   return texto
-    .replace(/(\p{L})-\n(\p{Ll})/gu, '$1$2')
+    .replace(/(\p{L})-[ \t]*\r?\n[ \t]*(\p{Ll})/gu, '$1$2')
+    .replace(/\u00ad/gu, '')
+    .replace(/\p{Cc}/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 }

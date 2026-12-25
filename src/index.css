@@ -279,11 +279,31 @@ button:disabled {
   display: flex;
   max-width: 56rem;
   margin: 0 auto 1rem;
+  align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 1rem;
   color: var(--cor-secundaria);
   font-size: 0.82rem;
   font-weight: 650;
+}
+
+.comment-page-button {
+  min-height: 2.75rem;
+  margin-inline-start: auto;
+  padding: 0.4rem 0.8rem;
+  border: 1px solid var(--cor-borda);
+  border-radius: 0.4rem;
+  background: var(--cor-superficie);
+  color: var(--cor-destaque);
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.comment-page-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .pdf-page-host {
