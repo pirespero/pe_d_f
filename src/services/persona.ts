@@ -5,7 +5,11 @@ import {
   type GatilhoFala,
   type HumorPersona,
 } from './falas'
-import { obterAudioTts, tocarBlobAudioIndependente } from './tts'
+import {
+  obterAudioTts,
+  obterAudioTtsCacheado,
+  tocarBlobAudioIndependente,
+} from './tts'
 
 export type { ContextoFala, GatilhoFala } from './falas'
 
@@ -13,17 +17,57 @@ export async function obterAudioPersona(
   texto: string,
   signal?: AbortSignal,
   contexto?: { pagina: number; indiceTrecho: number },
+  humor: HumorPersona = 'acida',
 ): Promise<{ blob: Blob; origem: 'cache' | 'rede' }> {
-  return obterAudioTts(texto, 'persona', signal, contexto)
+  return obterAudioTts(
+    texto,
+    'persona',
+    signal,
+    contexto,
+    `humor:${humor}`,
+  )
+}
+
+interface OpcoesComentarioPersona {
+  humor: HumorPersona
+  signal?: AbortSignal
+  contexto?: { pagina: number; indiceTrecho: number }
+  somenteCache?: boolean
+  aoIniciar?: () => void
 }
 
 export async function falarComentarioPersona(
   texto: string,
-  signal?: AbortSignal,
-  contexto?: { pagina: number; indiceTrecho: number },
-): Promise<void> {
-  const { blob } = await obterAudioPersona(texto, signal, contexto)
-  await tocarBlobAudioIndependente(blob, signal)
+  opcoes: OpcoesComentarioPersona,
+): Promise<boolean> {
+  const identidadeCache = `humor:${opcoes.humor}`
+  let blob: Blob
+  if (opcoes.somenteCache) {
+    const audioCacheado = await obterAudioTtsCacheado(
+      texto,
+      'persona',
+      identidadeCache,
+      opcoes.signal,
+    )
+    if (audioCacheado === null) {
+      return false
+    }
+    blob = audioCacheado
+  } else {
+    const audio = await obterAudioPersona(
+      texto,
+      opcoes.signal,
+      opcoes.contexto,
+      opcoes.humor,
+    )
+    blob = audio.blob
+  }
+  if (opcoes.signal?.aborted) {
+    return false
+  }
+  opcoes.aoIniciar?.()
+  await tocarBlobAudioIndependente(blob, opcoes.signal)
+  return true
 }
 
 const COOLDOWN_MS = 45_000

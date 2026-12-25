@@ -25,11 +25,13 @@ const DB_VERSION = 1;
 const WORKER_URL = (import.meta.env.VITE_TTS_WORKER_URL as string | undefined)?.trim() ?? "";
 const ATRASO_RETRY_TTS_MS = 1500;
 const TIMEOUT_FETCH_TTS_MS = 25_000;
+const CACHE_MEMORIA_PERSONA_MAXIMO = 64;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let audioAtual: HTMLAudioElement | null = null;
 let objectUrlAtual: string | null = null;
 let audiosPersonaAtivos = 0;
+const cacheMemoriaPersona = new Map<string, Blob>();
 let requisicaoWorkerAtiva: {
   tipo: TipoFalaTts;
   controlador: AbortController;
@@ -159,12 +161,72 @@ async function salvarCache(chave: string, blob: Blob): Promise<void> {
   });
 }
 
-async function gerarChave(texto: string, tipo: TipoFalaTts): Promise<string> {
-  const bruto = `${tipo}::${texto.trim()}`;
+async function gerarChave(
+  texto: string,
+  tipo: TipoFalaTts,
+  identidadeCache?: string,
+): Promise<string> {
+  const bruto = identidadeCache
+    ? `${tipo}::${identidadeCache}::${texto.trim()}`
+    : `${tipo}::${texto.trim()}`;
   const bytes = new TextEncoder().encode(bruto);
   const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
   const hashArray = Array.from(new Uint8Array(hashBuffer));
   return `${tipo}_${hashArray.map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function salvarCacheMemoriaPersona(chave: string, blob: Blob): void {
+  cacheMemoriaPersona.delete(chave);
+  cacheMemoriaPersona.set(chave, blob);
+  if (cacheMemoriaPersona.size > CACHE_MEMORIA_PERSONA_MAXIMO) {
+    const chaveMaisAntiga = cacheMemoriaPersona.keys().next().value;
+    if (chaveMaisAntiga !== undefined) {
+      cacheMemoriaPersona.delete(chaveMaisAntiga);
+    }
+  }
+}
+
+async function buscarAudioCache(
+  texto: string,
+  tipo: TipoFalaTts,
+  identidadeCache?: string,
+): Promise<{ chave: string; blob: Blob | null }> {
+  const chave = await gerarChave(texto, tipo, identidadeCache);
+  if (tipo === "persona") {
+    const emMemoria = cacheMemoriaPersona.get(chave);
+    if (emMemoria) {
+      return { chave, blob: emMemoria };
+    }
+  }
+
+  let blob = await lerCache(chave);
+  if (!blob && identidadeCache) {
+    const chaveAnterior = await gerarChave(texto, tipo);
+    blob = await lerCache(chaveAnterior);
+    if (blob) {
+      void salvarCache(chave, blob);
+    }
+  }
+  if (blob && tipo === "persona") {
+    salvarCacheMemoriaPersona(chave, blob);
+  }
+  return { chave, blob };
+}
+
+export async function obterAudioTtsCacheado(
+  texto: string,
+  tipo: TipoFalaTts,
+  identidadeCache?: string,
+  signal?: AbortSignal,
+): Promise<Blob | null> {
+  if (signal?.aborted) {
+    throw new DOMException("A operação foi abortada.", "AbortError");
+  }
+  const { blob } = await buscarAudioCache(texto.trim(), tipo, identidadeCache);
+  if (signal?.aborted) {
+    throw new DOMException("A operação foi abortada.", "AbortError");
+  }
+  return blob;
 }
 
 function base64ParaBytes(base64: string): Uint8Array {
@@ -254,6 +316,7 @@ export async function obterAudioTts(
   tipo: TipoFalaTts,
   signal?: AbortSignal,
   contexto?: { pagina: number; indiceTrecho: number },
+  identidadeCache?: string,
 ): Promise<{ blob: Blob; origem: "cache" | "rede" }> {
   const limpo = texto.trim();
   if (!limpo) {
@@ -264,8 +327,11 @@ export async function obterAudioTts(
     throw new DOMException("A operação foi abortada.", "AbortError");
   }
 
-  const chave = await gerarChave(limpo, tipo);
-  const emCache = await lerCache(chave);
+  const { chave, blob: emCache } = await buscarAudioCache(
+    limpo,
+    tipo,
+    identidadeCache,
+  );
   if (signal?.aborted) {
     throw new DOMException("A operação foi abortada.", "AbortError");
   }
@@ -366,6 +432,9 @@ export async function obterAudioTts(
   }
 
   const blob = paraBlobTocavel(data.data, data.mimeType ?? "audio/mpeg");
+  if (tipo === "persona") {
+    salvarCacheMemoriaPersona(chave, blob);
+  }
   void salvarCache(chave, blob);
   return { blob, origem: "rede" };
 }

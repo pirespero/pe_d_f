@@ -157,6 +157,27 @@ button:disabled {
   cursor: pointer;
 }
 
+.header-open {
+  display: inline-flex;
+  min-height: 2.75rem;
+  margin-inline-start: auto;
+  padding: 0 1rem;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--cor-acao);
+  border-radius: 0.55rem;
+  background: var(--cor-acao);
+  color: var(--cor-acao-texto);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.header-open:focus-within {
+  outline: 3px solid var(--cor-foco);
+  outline-offset: 3px;
+}
+
 .app-main {
   width: min(100%, 80rem);
   min-height: calc(100vh - 7rem);
@@ -360,13 +381,15 @@ button:disabled {
   z-index: 20;
   inset-inline-start: 50%;
   inset-block-end: 1rem;
-  display: flex;
+  display: grid;
   width: min(74rem, calc(100vw - 3rem));
   min-height: 5.5rem;
   padding: 0.75rem 1rem;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.7rem;
+  grid-template-columns: minmax(9rem, 1fr) auto minmax(15rem, auto) auto auto;
+  grid-template-areas: "track play nav speed humor";
+  justify-content: center;
+  gap: 1rem;
   border: 1px solid color-mix(in srgb, var(--cor-borda) 80%, transparent);
   border-radius: 1.5rem;
   background: color-mix(in srgb, var(--cor-superficie) 88%, transparent);
@@ -376,6 +399,7 @@ button:disabled {
 }
 
 .player-track-info {
+  grid-area: track;
   display: grid;
   min-width: 8rem;
   flex: 1 1 10rem;
@@ -394,20 +418,16 @@ button:disabled {
   font-size: 0.72rem;
 }
 
-.player-bar .open-control {
-  flex: 0 0 auto;
-  border-radius: 999px;
-}
-
 .player-bar .play-control {
-  width: 3.5rem;
-  min-width: 3.5rem;
-  min-height: 3.5rem;
+  grid-area: play;
+  width: 4rem;
+  min-width: 4rem;
+  min-height: 4rem;
   padding: 0;
   flex: 0 0 auto;
   border-radius: 50%;
-  box-shadow: 0 0.35rem 0.8rem rgb(52 70 118 / 28%);
-  font-size: 1.25rem;
+  box-shadow: 0 0.45rem 1rem rgb(52 70 118 / 32%);
+  font-size: 1.45rem;
 }
 
 .player-play-icon {
@@ -446,34 +466,53 @@ button:disabled {
 .control-group {
   display: inline-flex;
   align-items: center;
-  gap: 0.2rem;
+  gap: 0.35rem;
   flex: 0 0 auto;
-  padding: 0.12rem;
-  border: 1px solid var(--cor-borda);
-  border-radius: 999px;
-  background: var(--cor-superficie);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .control-group button {
+  width: 2.75rem;
   min-width: 2.75rem;
+  min-height: 2.75rem;
   padding: 0.35rem;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  font-size: 1.05rem;
+  border: 1px solid var(--cor-borda);
+  border-radius: 0.55rem;
+  background: var(--cor-superficie);
+  font-size: 1.15rem;
 }
 
-.control-group span {
-  min-width: 4rem;
+.player-navigation {
+  grid-area: nav;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+}
+
+.control-label {
+  color: var(--cor-secundaria);
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.control-group .page-count {
+  min-width: 5.8rem;
   text-align: center;
   font-size: 0.78rem;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .compact-select {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
+  display: grid;
+  grid-area: speed;
+  justify-items: start;
+  gap: 0.15rem;
   color: var(--cor-secundaria);
   font-size: 0.68rem;
 }
@@ -482,11 +521,15 @@ button:disabled {
 .voice-settings select {
   min-height: 2.75rem;
   max-width: 9rem;
-  padding: 0.35rem 0.5rem;
+  padding: 0.35rem 0.7rem;
   border: 1px solid var(--cor-borda);
-  border-radius: 0.55rem;
+  border-radius: 0.35rem;
   background: var(--cor-superficie);
   color: var(--cor-texto);
+}
+
+.humor-select {
+  grid-area: humor;
 }
 
 .voice-settings {
@@ -600,15 +643,24 @@ label {
 
 @media (max-width: 900px) {
   .player-bar {
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 0.5rem;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-areas:
+      "track track track"
+      "nav nav nav"
+      "play speed humor";
+    gap: 0.65rem 0.8rem;
     padding: 0.65rem 0.8rem;
+    justify-items: center;
   }
 
   .player-track-info {
     flex-basis: 100%;
     text-align: center;
+  }
+
+  .player-navigation {
+    flex-wrap: wrap;
+    gap: 0.8rem;
   }
 
   .player-track-info .audio-loading {
@@ -670,7 +722,9 @@ label {
     width: 100%;
     min-height: 0;
     padding: 0.65rem 0.5rem calc(0.65rem + env(safe-area-inset-bottom));
-    justify-content: space-around;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    justify-content: stretch;
+    gap: 0.55rem 0.35rem;
     border-radius: 1.3rem 1.3rem 0 0;
     border-bottom: 0;
     background: color-mix(in srgb, var(--cor-superficie) 96%, transparent);
@@ -678,6 +732,7 @@ label {
   }
 
   .player-track-info {
+    grid-area: track;
     justify-content: center;
     text-align: center;
   }
@@ -686,62 +741,77 @@ label {
     max-width: calc(100vw - 2rem);
   }
 
-  .player-bar .open-control {
-    order: 1;
-    min-width: 5.5rem;
-  }
-
   .player-bar .play-control {
-    order: 2;
+    grid-area: play;
   }
 
-  .control-group:not(.page-controls) {
-    order: 3;
+  .player-navigation {
+    grid-area: nav;
+    width: 100%;
+    justify-content: space-evenly;
+    gap: 0.35rem;
   }
 
-  .page-controls {
-    order: 4;
+  .segment-controls {
+    gap: 0.2rem;
   }
 
   .compact-select {
-    order: 5;
-  }
-
-  .player-bar .control-button,
-  .player-bar .play-control,
-  .control-group button,
-  .control-group span {
-    min-height: 2.75rem;
-    font-size: 0.82rem;
+    justify-items: center;
+    align-self: center;
   }
 
   .player-bar button,
-  .player-bar .control-button,
   .compact-select select {
     min-width: 2.75rem;
     min-height: 2.75rem;
   }
 
   .player-bar .play-control {
-    width: 3.25rem;
-    min-width: 3.25rem;
-    min-height: 3.25rem;
-  }
-
-  .compact-select {
-    display: grid;
-    justify-items: center;
-    gap: 0;
+    width: 3.75rem;
+    min-width: 3.75rem;
+    min-height: 3.75rem;
   }
 
   .compact-select select {
     min-height: 2.75rem;
-    max-width: 7rem;
+    max-width: min(7rem, 100%);
     font-size: 0.8rem;
   }
 
   .compact-select > span {
     font-size: 0.65rem;
+  }
+
+  @media (max-width: 360px) {
+    .app-header {
+      gap: 0.5rem;
+    }
+
+    .app-brand-copy p {
+      font-size: 0.58rem;
+    }
+
+    .app-brand-copy h1 {
+      font-size: 1.2rem;
+    }
+
+    .header-open {
+      padding-inline: 0.65rem;
+    }
+
+    .player-navigation {
+      gap: 0.2rem;
+    }
+
+    .segment-controls .control-label {
+      display: none;
+    }
+
+    .control-group .page-count {
+      min-width: 5.2rem;
+      font-size: 0.72rem;
+    }
   }
 
   .voice-settings,

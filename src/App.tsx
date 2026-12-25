@@ -65,6 +65,12 @@ interface RetryAudioNeural {
   textoContinuacao?: string
 }
 
+interface OpcoesDisparoPersona {
+  falaForcada?: string
+  ignorarLimites?: boolean
+  somenteCache?: boolean
+}
+
 const PREFERENCIAS_PADRAO: Preferencias = {
   velocidade: 1,
   humor: 'acida',
@@ -256,6 +262,7 @@ function App() {
   const [erroAudioNeural, setErroAudioNeural] = useState('')
 
   const tarefaPdfRef = useRef<PDFDocumentLoadingTask | null>(null)
+  const campoPdfRef = useRef<HTMLInputElement | null>(null)
   const selecaoArquivoRef = useRef(0)
   const documentoRef = useRef<PDFDocumentProxy | null>(null)
   const totalPaginasRef = useRef(0)
@@ -281,6 +288,7 @@ function App() {
   const paginaRestauradaRef = useRef<number | null>(null)
   const indiceRestauradoRef = useRef(0)
   const lerAposCarregarPaginaRef = useRef(false)
+  const ultimaPaginaComentadaRef = useRef(false)
   const ultimaPaginaAnteriorRef = useRef(false)
   const pulosRecentesRef = useRef<number[]>([])
   const repeticoesRef = useRef<{ indice: number; vezes: number } | null>(null)
@@ -292,6 +300,7 @@ function App() {
     (
       gatilho: GatilhoFala,
       contexto?: ContextoFala,
+      opcoes?: OpcoesDisparoPersona,
     ) => boolean
   >(() => false)
   const funcaoPausarLeituraRef = useRef<() => void>(() => undefined)
@@ -338,26 +347,30 @@ function App() {
   function dispararComentarioIndependente(
     gatilho: GatilhoFala,
     contexto: ContextoFala = {},
-    falaForcada?: string,
-    ignorarLimites = false,
+    opcoes: OpcoesDisparoPersona = {},
   ): boolean {
+    const somenteCache =
+      opcoes.somenteCache ??
+      (estadoLeituraRef.current === 'lendo' ||
+        leituraTtsEmAndamentoRef.current)
     if (
       humorRef.current === 'mudo' ||
-      !workerTtsConfigurado() ||
-      estadoLeituraRef.current === 'lendo' ||
-      leituraTtsEmAndamentoRef.current
+      (!somenteCache && !workerTtsConfigurado()) ||
+      ((estadoLeituraRef.current === 'lendo' ||
+        leituraTtsEmAndamentoRef.current) &&
+        !somenteCache)
     ) {
       return false
     }
 
     const fala =
-      falaForcada ??
+      opcoes.falaForcada ??
       sortearComentario(
         gatilho,
         humorRef.current,
         contexto,
         Date.now(),
-        ignorarLimites
+        opcoes.ignorarLimites
           ? { ignorarCooldown: true, ignorarLimite: true }
           : {},
       )
@@ -369,11 +382,23 @@ function App() {
     const token = tokenComentarioIndependenteRef.current
     const controlador = new AbortController()
     controladorComentarioIndependenteRef.current = controlador
-    setComentario(fala)
+    if (!somenteCache) {
+      setComentario(fala)
+    }
 
-    void falarComentarioPersona(fala, controlador.signal, {
-      pagina: paginaAtualRef.current,
-      indiceTrecho: indiceAtualRef.current + 1,
+    void falarComentarioPersona(fala, {
+      humor: humorRef.current,
+      signal: controlador.signal,
+      contexto: {
+        pagina: paginaAtualRef.current,
+        indiceTrecho: indiceAtualRef.current + 1,
+      },
+      somenteCache,
+      aoIniciar: () => {
+        if (token === tokenComentarioIndependenteRef.current) {
+          setComentario(fala)
+        }
+      },
     })
       .catch((erroComentario: unknown) => {
         if (
@@ -437,8 +462,9 @@ function App() {
   function dispararPersona(
     gatilho: GatilhoFala,
     contexto: ContextoFala = {},
+    opcoes: OpcoesDisparoPersona = {},
   ): boolean {
-    return dispararComentarioIndependente(gatilho, contexto)
+    return dispararComentarioIndependente(gatilho, contexto, opcoes)
   }
 
   useEffect(() => {
@@ -684,6 +710,10 @@ function App() {
     agendarAlertaSessaoLonga()
 
     funcaoFalarTrechoRef.current(indiceSeguro)
+    dispararComentarioIndependente('inicioLeitura', {}, {
+      ignorarLimites: true,
+      somenteCache: true,
+    })
   }
 
   useEffect(() => {
@@ -773,6 +803,14 @@ function App() {
       trechosRef.current = encontrados
       setTrechos(encontrados)
       setTemTextoSelecionavel(encontrados.length > 0)
+
+      if (
+        numero === totalPaginasRef.current &&
+        !ultimaPaginaComentadaRef.current
+      ) {
+        ultimaPaginaComentadaRef.current = true
+        funcaoDispararPersonaRef.current('ultimaPagina')
+      }
 
       let indice = 0
       if (paginaRestauradaRef.current === numero) {
@@ -895,8 +933,7 @@ function App() {
       dispararComentarioIndependente(
         gatilhoPausa,
         {},
-        undefined,
-        true,
+        { ignorarLimites: true },
       )
     }
   }
@@ -952,6 +989,7 @@ function App() {
     invalidarFalaAtual()
     atualizarEstado('parado')
     resetarSessaoPersona()
+    ultimaPaginaComentadaRef.current = false
     inicioLeituraRef.current = null
     inicioContinuidadeRef.current = null
     sessaoLongaDisparadaRef.current = false
@@ -1070,11 +1108,15 @@ function App() {
           (Date.now() - progresso.visitadoEm) / (24 * 60 * 60 * 1000),
         )
         if (dias >= 2) {
-          dispararPersona('retomadaAtrasada', { dias })
+          dispararPersona('retomadaAtrasada', { dias }, { somenteCache: true })
         }
       }
       if (carregado.numPages > 200) {
-        dispararPersona('livroGrande', { paginas: carregado.numPages })
+        dispararPersona(
+          'livroGrande',
+          { paginas: carregado.numPages },
+          { somenteCache: true },
+        )
       }
     } catch (erroDeLeitura) {
       if (selecaoAtual !== selecaoArquivoRef.current) {
@@ -1139,15 +1181,17 @@ function App() {
       'semFiltro',
     ]
     const novoHumor = humores.find((opcao) => opcao === valor)
-    if (novoHumor === undefined) {
+    if (novoHumor === undefined || novoHumor === humorRef.current) {
       return
     }
     setHumor(novoHumor)
     humorRef.current = novoHumor
     salvarPreferenciasAtuais()
+    cancelarComentarioIndependente()
     if (novoHumor === 'mudo') {
-      cancelarComentarioIndependente()
+      return
     }
+    dispararComentarioIndependente('humorMudou', { humor: novoHumor })
   }
 
   useEffect(() => {
@@ -1193,6 +1237,18 @@ function App() {
             </span>
           </div>
         )}
+        <label className="header-open" htmlFor="campo-pdf">
+          Abrir PDF
+          <input
+            id="campo-pdf"
+            ref={campoPdfRef}
+            className="visually-hidden"
+            type="file"
+            accept="application/pdf,.pdf"
+            aria-label="Abrir arquivo PDF local"
+            onChange={(evento) => void aoEscolherArquivo(evento)}
+          />
+        </label>
         <button
           type="button"
           className="theme-toggle"
@@ -1221,9 +1277,14 @@ function App() {
               Escolha um arquivo para ler e acompanhar cada trecho diretamente
               na página. O documento permanece no seu dispositivo.
             </p>
-            <label className="primary-button welcome-open" htmlFor="campo-pdf">
+            <button
+              type="button"
+              className="primary-button welcome-open"
+              aria-label="Abrir arquivo PDF local"
+              onClick={() => campoPdfRef.current?.click()}
+            >
               Abrir um PDF
-            </label>
+            </button>
           </section>
         )}
 
@@ -1333,18 +1394,6 @@ function App() {
           )}
         </div>
 
-        <label className="control-button open-control" htmlFor="campo-pdf">
-          Abrir PDF
-          <input
-            id="campo-pdf"
-            className="visually-hidden"
-            type="file"
-            accept="application/pdf,.pdf"
-            aria-label="Abrir arquivo PDF local"
-            onChange={(evento) => void aoEscolherArquivo(evento)}
-          />
-        </label>
-
         <button
           type="button"
           className="play-control"
@@ -1367,53 +1416,70 @@ function App() {
           </span>
         </button>
 
-        <div className="control-group" aria-label="Navegação por trechos">
-          <button
-            type="button"
-            aria-label="Trecho anterior"
-            title="Trecho anterior"
-            disabled={!documento || (paginaAtual === 1 && indiceAtual === 0)}
-            onClick={() => mudarTrecho(-1)}
+        <div
+          className="player-navigation"
+          role="group"
+          aria-label="Navegação da leitura"
+        >
+          <div
+            className="control-group segment-controls"
+            role="group"
+            aria-label="Navegação por trechos"
           >
-            ‹
-          </button>
-          <button
-            type="button"
-            aria-label="Próximo trecho"
-            title="Próximo trecho"
-            disabled={
-              !documento ||
-              (paginaAtual === totalPaginas &&
-                indiceAtual >= Math.max(quantidadeTrechos - 1, 0))
-            }
-            onClick={() => mudarTrecho(1)}
-          >
-            ›
-          </button>
-        </div>
+            <span className="control-label">Trechos</span>
+            <button
+              type="button"
+              aria-label="Trecho anterior"
+              title="Trecho anterior"
+              disabled={!documento || (paginaAtual === 1 && indiceAtual === 0)}
+              onClick={() => mudarTrecho(-1)}
+            >
+              <span aria-hidden="true">⏮</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Próximo trecho"
+              title="Próximo trecho"
+              disabled={
+                !documento ||
+                (paginaAtual === totalPaginas &&
+                  indiceAtual >= Math.max(quantidadeTrechos - 1, 0))
+              }
+              onClick={() => mudarTrecho(1)}
+            >
+              <span aria-hidden="true">⏭</span>
+            </button>
+          </div>
 
-        <div className="control-group page-controls" aria-label="Navegação por páginas">
-          <button
-            type="button"
-            aria-label="Página anterior"
-            title="Página anterior"
-            disabled={!documento || paginaAtual <= 1}
-            onClick={() => alterarPagina(paginaAtual - 1)}
+          <div
+            className="control-group page-controls"
+            role="group"
+            aria-label="Navegação por páginas"
           >
-            ⟨
-          </button>
-          <span aria-live="polite">
-            {documento ? `${paginaAtual} / ${totalPaginas}` : '— / —'}
-          </span>
-          <button
-            type="button"
-            aria-label="Próxima página"
-            title="Próxima página"
-            disabled={!documento || paginaAtual >= totalPaginas}
-            onClick={() => alterarPagina(paginaAtual + 1)}
-          >
-            ⟩
-          </button>
+            <button
+              type="button"
+              aria-label="Página anterior"
+              title="Página anterior"
+              disabled={!documento || paginaAtual <= 1}
+              onClick={() => alterarPagina(paginaAtual - 1)}
+            >
+              <span aria-hidden="true">←</span>
+            </button>
+            <span className="page-count" aria-live="polite">
+              {documento
+                ? `Pág. ${paginaAtual} / ${totalPaginas}`
+                : 'Pág. — / —'}
+            </span>
+            <button
+              type="button"
+              aria-label="Próxima página"
+              title="Próxima página"
+              disabled={!documento || paginaAtual >= totalPaginas}
+              onClick={() => alterarPagina(paginaAtual + 1)}
+            >
+              <span aria-hidden="true">→</span>
+            </button>
+          </div>
         </div>
 
         <label className="compact-select">
