@@ -243,6 +243,7 @@ function App() {
   const [emailAuth, setEmailAuth] = useState('')
   const [senhaAuth, setSenhaAuth] = useState('')
   const [aceiteTermos, setAceiteTermos] = useState(false)
+  const [termosLidos, setTermosLidos] = useState(false)
   const [carregandoConta, setCarregandoConta] = useState(false)
   const [chaveGemini, setChaveGemini] = useState(obterChaveGemini)
   const [nomeDoArquivo, setNomeDoArquivo] = useState('')
@@ -272,6 +273,7 @@ function App() {
   const [erroAudioNeural, setErroAudioNeural] = useState('')
   const retomarTituloRef = useRef<string | null>(null)
   const paginaPendenteAuthRef = useRef<number | null>(null)
+  const termosScrollRef = useRef<HTMLDivElement | null>(null)
 
   const tarefaPdfRef = useRef<PDFDocumentLoadingTask | null>(null)
   const campoPdfRef = useRef<HTMLInputElement | null>(null)
@@ -322,6 +324,11 @@ function App() {
     () => undefined,
   )
   const funcaoAlterarPaginaRef = useRef<(pagina: number) => void>(() => undefined)
+
+  const abrirTermos = () => {
+    setTermosLidos(false)
+    setModal('terms')
+  }
 
   useEffect(() => {
     document.documentElement.dataset.theme = tema
@@ -2094,7 +2101,7 @@ function App() {
               if (evento.key !== 'Tab') return
               const focaveis = Array.from(
                 evento.currentTarget.querySelectorAll<HTMLElement>(
-                  'button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href]',
+                  'button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]',
                 ),
               )
               const primeiro = focaveis[0]
@@ -2185,7 +2192,7 @@ function App() {
                           onClick={(evento) => {
                             evento.preventDefault()
                             evento.stopPropagation()
-                            setModal('terms')
+                            abrirTermos()
                           }}
                         >
                           Termos de Uso
@@ -2197,7 +2204,7 @@ function App() {
                           onClick={(evento) => {
                             evento.preventDefault()
                             evento.stopPropagation()
-                            setModal('terms')
+                            abrirTermos()
                           }}
                         >
                           Política de Privacidade
@@ -2237,31 +2244,91 @@ function App() {
               <div className="terms-content">
                 <p className="eyebrow">INFORMAÇÕES IMPORTANTES</p>
                 <h2 id="modal-titulo">Termos de Uso e Privacidade</h2>
-                <h3>Uso do Lector</h3>
-                <p>
-                  O Lector permite abrir PDFs para leitura em voz alta e comentários.
-                  Você mantém a responsabilidade pelos arquivos e pelo uso do serviço.
-                  O cadastro é gratuito e pode ser encerrado a qualquer momento.
-                </p>
-                <h3>Privacidade</h3>
-                <p>
-                  Os arquivos PDF são processados localmente no seu dispositivo e não
-                  são enviados ao Lector. Para gerar áudio ou comentários, os trechos
-                  solicitados são enviados ao Google Gemini. A conta guarda nome,
-                  e-mail, senha protegida por hash, preferências e progresso de leitura.
-                  A chave Gemini opcional fica somente no armazenamento local do navegador
-                  e segue ao Worker no cabeçalho <code>X-Gemini-Key</code> para a chamada Gemini.
-                </p>
-                <p>
-                  Não informe dados pessoais sensíveis em arquivos ou trechos enviados
-                  para geração. Excluir a conta remove seus dados associados do banco.
-                </p>
+                <div
+                  className="terms-scroll"
+                  ref={termosScrollRef}
+                  role="region"
+                  aria-label="Termos de Uso e Política de Privacidade"
+                  tabIndex={0}
+                  onScroll={(evento) => {
+                    const el = evento.currentTarget
+                    const chegouAoFim =
+                      el.scrollTop + el.clientHeight >= el.scrollHeight - 16
+                    if (chegouAoFim) setTermosLidos(true)
+                  }}
+                >
+                  <h3>1. Objeto e Funcionamento</h3>
+                  <p>
+                    O Lector é uma ferramenta de leitura em voz alta de arquivos PDF
+                    com comentários de persona. O modo visitante permite testar a
+                    leitura na primeira página; a partir da segunda página, é
+                    necessário criar uma conta gratuita.
+                  </p>
+                  <h3>2. Processamento Local dos PDFs</h3>
+                  <p>
+                    Os arquivos PDF abertos pelo usuário são processados localmente
+                    no navegador ou dispositivo e não são enviados nem armazenados
+                    nos servidores do Lector.
+                  </p>
+                  <h3>3. Inteligência Artificial e Áudio (Google Gemini)</h3>
+                  <p>
+                    Para gerar áudio (TTS) e comentários da persona, apenas os
+                    trechos de texto solicitados são enviados à API do Google Gemini
+                    por meio do backend do Lector.
+                  </p>
+                  <h3>4. Chave de IA Opcional (BYOK)</h3>
+                  <p>
+                    Caso o usuário informe sua própria chave do Google AI Studio nas
+                    Configurações, ela é salva exclusivamente no <code>localStorage</code>{' '}
+                    do navegador e enviada no cabeçalho <code>X-Gemini-Key</code>{' '}
+                    apenas no momento da requisição. A chave nunca é gravada no banco
+                    de dados.
+                  </p>
+                  <h3>5. Dados Coletados e Segurança (LGPD)</h3>
+                  <p>
+                    Para o cadastro são solicitados apenas nome, e-mail e senha. A
+                    senha é armazenada com hash PBKDF2/SHA-256 e salt, nunca em texto
+                    puro. Os tokens de sessão também são armazenados como hash no
+                    banco D1 (<code>lector-db</code>). Preferências de leitura e
+                    progresso da estante ficam associados à conta.
+                  </p>
+                  <h3>6. Direitos do Usuário e Exclusão</h3>
+                  <p>
+                    Em conformidade com a LGPD (Lei nº 13.709/2018) e o Marco Civil
+                    da Internet (Lei nº 12.965/2014), o usuário pode encerrar sua
+                    sessão ou excluir sua conta e todos os dados vinculados
+                    (sessões, preferências e estante) diretamente nas Configurações.
+                  </p>
+                  <h3>7. Responsabilidade e Conteúdo</h3>
+                  <p>
+                    O usuário é integralmente responsável pelos documentos que abre
+                    e garante ter direitos de uso sobre eles. Recomenda-se não
+                    submeter documentos com dados pessoais sensíveis para geração de
+                    áudio ou comentários.
+                  </p>
+                  <h3>8. Alterações</h3>
+                  <p>
+                    Estes termos podem ser atualizados para refletir melhorias
+                    técnicas ou legais do serviço.
+                  </p>
+                </div>
+                {!termosLidos && (
+                  <p className="terms-notice" role="status">
+                    Role até o final do texto para liberar a confirmação.
+                  </p>
+                )}
                 <button
                   type="button"
                   className="primary-button modal-submit"
-                  onClick={() => setModal('auth')}
+                  disabled={!termosLidos}
+                  onClick={() => {
+                    setAceiteTermos(true)
+                    setModal('auth')
+                  }}
                 >
-                  Voltar ao cadastro
+                  {termosLidos
+                    ? 'Li e aceito os Termos'
+                    : 'Role até o final para confirmar'}
                 </button>
               </div>
             )}
@@ -2386,7 +2453,7 @@ function App() {
                     <button
                       type="button"
                       className="inline-link"
-                      onClick={() => setModal('terms')}
+                      onClick={abrirTermos}
                     >
                       Ver Termos de Uso
                     </button>

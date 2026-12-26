@@ -799,6 +799,38 @@ button {
   color: var(--ink-soft);
 }
 
+.terms-scroll {
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 1rem;
+  padding-right: 0.75rem;
+  margin: 1rem 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg);
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(26, 34, 56, 0.28) rgba(26, 34, 56, 0.06);
+}
+
+.terms-scroll::-webkit-scrollbar {
+  width: 8px;
+}
+
+.terms-scroll::-webkit-scrollbar-track {
+  background: rgba(26, 34, 56, 0.06);
+  border-radius: 999px;
+}
+
+.terms-scroll::-webkit-scrollbar-thumb {
+  background: rgba(26, 34, 56, 0.28);
+  border-radius: 999px;
+}
+
+.terms-notice {
+  font-size: 0.8rem !important;
+}
+
 /* Responsivo */
 @media (max-width: 640px) {
   .app-header {
