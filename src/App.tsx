@@ -58,6 +58,11 @@ type Velocidade = (typeof VELOCIDADES)[number]
 type Tema = 'claro' | 'escuro'
 type VozDisponivel = (typeof VOZES_DISPONIVEIS)[number]
 
+interface EventoInstalacaoAdiada extends Event {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>
+}
+
 function vozDisponivel(voz: unknown): voz is VozDisponivel {
   return (
     typeof voz === 'string' &&
@@ -253,6 +258,12 @@ function App() {
   const [estante, setEstante] = useState<ProgressoRemoto[]>([])
   const [modal, setModal] = useState<'auth' | 'settings' | 'terms' | null>(null)
   const [modalAnterior, setModalAnterior] = useState<'auth' | 'settings'>('auth')
+  const [eventoInstalacao, setEventoInstalacao] =
+    useState<EventoInstalacaoAdiada | null>(null)
+  const [appInstalado, setAppInstalado] = useState(false)
+  const [suporteInstalacaoIos, setSuporteInstalacaoIos] = useState(false)
+  const [mostrarDicaInstalacaoIos, setMostrarDicaInstalacaoIos] =
+    useState(false)
   const [modoAuth, setModoAuth] = useState<'login' | 'cadastro'>('login')
   const [nomeAuth, setNomeAuth] = useState('')
   const [emailAuth, setEmailAuth] = useState('')
@@ -349,6 +360,24 @@ function App() {
     setModal('terms')
   }
 
+  async function instalarApp(): Promise<void> {
+    if (!eventoInstalacao) {
+      setMostrarDicaInstalacaoIos(true)
+      return
+    }
+
+    try {
+      await eventoInstalacao.prompt()
+      const { outcome } = await eventoInstalacao.userChoice
+      if (outcome === 'accepted') setAppInstalado(true)
+      setEventoInstalacao(null)
+    } catch (erroInstalacao) {
+      console.error('Não foi possível iniciar a instalação do app:', erroInstalacao)
+      setAvisoLocal('Não foi possível iniciar a instalação do app neste navegador.')
+      setEventoInstalacao(null)
+    }
+  }
+
   const fecharModal = () => {
     setModal(modal === 'terms' ? modalAnterior : null)
   }
@@ -404,6 +433,39 @@ function App() {
   useEffect(() => {
     definirVozTts(voz)
   }, [voz])
+
+  useEffect(() => {
+    const displayMode = window.matchMedia('(display-mode: standalone)')
+    const atualizarInstalado = () => {
+      const instalacaoIos =
+        'standalone' in navigator && navigator.standalone === true
+      setAppInstalado(displayMode.matches || instalacaoIos)
+    }
+    const aoAntesDeInstalar = (evento: Event) => {
+      evento.preventDefault()
+      setEventoInstalacao(evento as EventoInstalacaoAdiada)
+    }
+    const aoInstalar = () => {
+      setAppInstalado(true)
+      setEventoInstalacao(null)
+    }
+    const userAgent = navigator.userAgent
+    const eIos =
+      /iPad|iPhone|iPod/.test(userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+
+    atualizarInstalado()
+    setSuporteInstalacaoIos(eIos)
+    displayMode.addEventListener('change', atualizarInstalado)
+    window.addEventListener('beforeinstallprompt', aoAntesDeInstalar)
+    window.addEventListener('appinstalled', aoInstalar)
+
+    return () => {
+      displayMode.removeEventListener('change', atualizarInstalado)
+      window.removeEventListener('beforeinstallprompt', aoAntesDeInstalar)
+      window.removeEventListener('appinstalled', aoInstalar)
+    }
+  }, [])
 
   useEffect(() => {
     let ativo = true
@@ -1823,6 +1885,25 @@ function App() {
                 </button>
               )}
             </div>
+
+            {!appInstalado && (eventoInstalacao !== null || suporteInstalacaoIos) && (
+              <div className="install-prompt">
+                <button
+                  type="button"
+                  className="control-button"
+                  onClick={() => void instalarApp()}
+                >
+                  Instalar app
+                </button>
+                {mostrarDicaInstalacaoIos &&
+                  suporteInstalacaoIos &&
+                  eventoInstalacao === null && (
+                    <p className="field-note" role="status">
+                      No iPhone, toque em Compartilhar &gt; Adicionar à Tela de Início.
+                    </p>
+                  )}
+              </div>
+            )}
 
             {estante.length > 0 && (
               <article className="continue-card">

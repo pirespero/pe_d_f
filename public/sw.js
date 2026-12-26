@@ -3,8 +3,9 @@ const APP_SHELL_URL = self.registration.scope
 const SHELL_ASSETS = [
   APP_SHELL_URL,
   new URL('manifest.webmanifest', APP_SHELL_URL).href,
-  new URL('icons/icon-192.svg', APP_SHELL_URL).href,
-  new URL('icons/icon-512.svg', APP_SHELL_URL).href,
+  new URL('icon-192.png', APP_SHELL_URL).href,
+  new URL('icon-512.png', APP_SHELL_URL).href,
+  new URL('icon-maskable-512.png', APP_SHELL_URL).href,
 ]
 
 self.addEventListener('install', (event) => {
@@ -36,6 +37,22 @@ self.addEventListener('fetch', (event) => {
   const requestUrl = new URL(request.url)
 
   if (request.method !== 'GET' || requestUrl.origin !== self.location.origin) {
+    return
+  }
+
+  if (
+    requestUrl.pathname.startsWith('/vozes/') ||
+    requestUrl.pathname.startsWith('/api/') ||
+    requestUrl.pathname.startsWith('/auth/')
+  ) {
+    return
+  }
+
+  const isStaticAsset =
+    /\.(?:html|css|js|mjs|svg|png|webp|ico|woff2?|ttf|webmanifest)$/i.test(
+      requestUrl.pathname,
+    )
+  if (request.mode !== 'navigate' && !isStaticAsset) {
     return
   }
 
