@@ -44,11 +44,28 @@ const TEMPO_SESSAO_LONGA_MS = 35 * 60 * 1000
 const TEMPO_DESISTENCIA_MS = 5 * 60 * 1000
 const INTERVALO_PULOS_MS = 15 * 1000
 const VELOCIDADES = [0.75, 1, 1.25, 1.5, 1.75, 2] as const
+const VOZES_DISPONIVEIS = [
+  'Puck',
+  'Kore',
+  'Charon',
+  'Fenrir',
+  'Aoede',
+  'Leda',
+  'Orus',
+] as const
 const LIMITE_CARACTERES_BLOCO = 1100
 
 type EstadoLeitura = 'parado' | 'lendo' | 'pausado'
 type Velocidade = (typeof VELOCIDADES)[number]
 type Tema = 'claro' | 'escuro'
+type VozDisponivel = (typeof VOZES_DISPONIVEIS)[number]
+
+function vozDisponivel(voz: unknown): voz is VozDisponivel {
+  return (
+    typeof voz === 'string' &&
+    VOZES_DISPONIVEIS.some((opcao) => opcao === voz)
+  )
+}
 
 function temaParaAplicacao(tema: string): Tema | null {
   if (tema === 'papel' || tema === 'claro') return 'claro'
@@ -133,10 +150,9 @@ function carregarPreferencias(): {
         humor: humorValido.includes(objeto.humor ?? 'mudo')
           ? (objeto.humor ?? PREFERENCIAS_PADRAO.humor)
           : PREFERENCIAS_PADRAO.humor,
-        voz:
-          typeof objeto.voz === 'string' && objeto.voz.length <= 80
-            ? objeto.voz
-            : PREFERENCIAS_PADRAO.voz,
+        voz: vozDisponivel(objeto.voz)
+          ? objeto.voz
+          : PREFERENCIAS_PADRAO.voz,
       },
       erro: '',
     }
@@ -418,7 +434,7 @@ function App() {
           setHumor(humorSalvo)
           humorRef.current = humorSalvo
         }
-        if (resposta.preferencias.voz) {
+        if (vozDisponivel(resposta.preferencias.voz)) {
           setVoz(resposta.preferencias.voz)
         }
         const temaSalvo = temaParaAplicacao(resposta.preferencias.tema)
@@ -780,7 +796,9 @@ function App() {
         setHumor(humorSalvo)
         humorRef.current = humorSalvo
       }
-      if (dados.preferencias.voz) setVoz(dados.preferencias.voz)
+      if (vozDisponivel(dados.preferencias.voz)) {
+        setVoz(dados.preferencias.voz)
+      }
       const temaSalvo = temaParaAplicacao(dados.preferencias.tema)
       if (temaSalvo) {
         setTema(temaSalvo)
@@ -2487,7 +2505,7 @@ function App() {
                           salvarPreferenciasAtuais(selecionada)
                         }}
                       >
-                        {['Puck', 'Kore', 'Charon', 'Fenrir', 'Aoede', 'Leda', 'Orus', 'Zephyr'].map((opcao) => (
+                        {VOZES_DISPONIVEIS.map((opcao) => (
                           <option key={opcao} value={opcao}>{opcao}</option>
                         ))}
                       </select>
