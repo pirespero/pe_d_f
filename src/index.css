@@ -827,6 +827,14 @@ button {
   border-radius: 999px;
 }
 
+[data-theme="escuro"] .terms-scroll {
+  scrollbar-color: rgba(245, 242, 235, 0.32) rgba(245, 242, 235, 0.08);
+}
+
+[data-theme="escuro"] .terms-scroll::-webkit-scrollbar-thumb {
+  background: rgba(245, 242, 235, 0.32);
+}
+
 .terms-notice {
   font-size: 0.8rem !important;
 }

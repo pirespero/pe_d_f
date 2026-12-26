@@ -238,6 +238,7 @@ function App() {
   const [usuario, setUsuario] = useState<Usuario | null>(null)
   const [estante, setEstante] = useState<ProgressoRemoto[]>([])
   const [modal, setModal] = useState<'auth' | 'settings' | 'terms' | null>(null)
+  const [modalAnterior, setModalAnterior] = useState<'auth' | 'settings'>('auth')
   const [modoAuth, setModoAuth] = useState<'login' | 'cadastro'>('login')
   const [nomeAuth, setNomeAuth] = useState('')
   const [emailAuth, setEmailAuth] = useState('')
@@ -267,6 +268,7 @@ function App() {
   const [erro, setErro] = useState('')
   const [carregando, setCarregando] = useState(false)
   const [isLoadingAudio, setIsLoadingAudio] = useState(false)
+  const [amostraTocando, setAmostraTocando] = useState(false)
   const [temTextoSelecionavel, setTemTextoSelecionavel] = useState<
     boolean | null
   >(null)
@@ -275,6 +277,7 @@ function App() {
   const retomarTituloRef = useRef<string | null>(null)
   const paginaPendenteAuthRef = useRef<number | null>(null)
   const termosScrollRef = useRef<HTMLDivElement | null>(null)
+  const amostraAudioRef = useRef<HTMLAudioElement | null>(null)
 
   const tarefaPdfRef = useRef<PDFDocumentLoadingTask | null>(null)
   const campoPdfRef = useRef<HTMLInputElement | null>(null)
@@ -327,9 +330,56 @@ function App() {
   const funcaoAlterarPaginaRef = useRef<(pagina: number) => void>(() => undefined)
 
   const abrirTermos = () => {
+    setModalAnterior(modal === 'settings' ? 'settings' : 'auth')
     setTermosLidos(false)
     setModal('terms')
   }
+
+  const fecharModal = () => {
+    setModal(modal === 'terms' ? modalAnterior : null)
+  }
+
+  const reproduzirAmostra = () => {
+    const audioAtual = amostraAudioRef.current
+    if (audioAtual) {
+      audioAtual.pause()
+      audioAtual.currentTime = 0
+      amostraAudioRef.current = null
+      setAmostraTocando(false)
+      return
+    }
+
+    const audio = new Audio(`/vozes/${voz.toLowerCase()}.mp3`)
+    amostraAudioRef.current = audio
+    audio.onended = () => {
+      if (amostraAudioRef.current !== audio) return
+      amostraAudioRef.current = null
+      setAmostraTocando(false)
+    }
+    audio.onerror = () => {
+      if (amostraAudioRef.current !== audio) return
+      amostraAudioRef.current = null
+      setAmostraTocando(false)
+      setAvisoLocal(`Amostra de áudio para a voz ${voz} ainda não está disponível.`)
+    }
+    setAmostraTocando(true)
+    void audio.play().catch(() => {
+      if (amostraAudioRef.current !== audio) return
+      amostraAudioRef.current = null
+      setAmostraTocando(false)
+      setAvisoLocal(`Amostra de áudio para a voz ${voz} ainda não está disponível.`)
+    })
+  }
+
+  useEffect(() => {
+    const audio = amostraAudioRef.current
+    if (audio) {
+      audio.pause()
+      audio.currentTime = 0
+      amostraAudioRef.current = null
+    }
+    setAmostraTocando(false)
+  }, [voz, modal])
 
   useEffect(() => {
     document.documentElement.dataset.theme = tema
@@ -1793,6 +1843,11 @@ function App() {
                 <button
                   type="button"
                   className="primary-button"
+                  aria-label={
+                    estante[0]
+                      ? `Retomar leitura de ${estante[0].titulo_pdf}`
+                      : 'Retomar leitura'
+                  }
                   onClick={() => {
                     if (estante[0]) retomarPdf(estante[0].titulo_pdf)
                   }}
@@ -1831,6 +1886,7 @@ function App() {
                     <button
                       type="button"
                       className="control-button"
+                      aria-label={`Retomar ${item.titulo_pdf}`}
                       onClick={() => retomarPdf(item.titulo_pdf)}
                     >
                       Retomar
@@ -1869,7 +1925,7 @@ function App() {
             {erro}
           </p>
         )}
-        {documento && mensagem && (
+        {mensagem && (
           <p className="notice" role="status">
             {mensagem}
           </p>
@@ -2100,7 +2156,7 @@ function App() {
             onKeyDown={(evento) => {
               if (evento.key === 'Escape') {
                 evento.preventDefault()
-                setModal(null)
+                fecharModal()
                 return
               }
               if (evento.key !== 'Tab') return
@@ -2125,7 +2181,7 @@ function App() {
               className="modal-close"
               autoFocus
               aria-label="Fechar janela"
-              onClick={() => setModal(null)}
+              onClick={fecharModal}
             >
               ×
             </button>
@@ -2181,6 +2237,19 @@ function App() {
                       onChange={(evento) => setSenhaAuth(evento.target.value)}
                     />
                   </label>
+                  {modoAuth === 'login' && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() =>
+                        setMensagem(
+                          'Recuperação automática de senha em breve. Caso precise redefinir seu acesso, crie uma nova conta ou aguarde a atualização.',
+                        )
+                      }
+                    >
+                      Esqueci minha senha
+                    </button>
+                  )}
                   {modoAuth === 'login' && (
                     <label className="terms-check">
                       <input
@@ -2293,15 +2362,7 @@ function App() {
                     trechos de texto solicitados são enviados à API do Google Gemini
                     por meio do backend do Lector.
                   </p>
-                  <h3>4. Chave de IA Opcional (BYOK)</h3>
-                  <p>
-                    Caso o usuário utilize sua própria chave do Google AI Studio
-                    configurada no navegador, ela é salva exclusivamente no{' '}
-                    <code>localStorage</code> e enviada no cabeçalho{' '}
-                    <code>X-Gemini-Key</code> apenas no momento da requisição. A
-                    chave nunca é gravada no banco de dados.
-                  </p>
-                  <h3>5. Dados Coletados e Segurança (LGPD)</h3>
+                  <h3>4. Dados Coletados e Segurança (LGPD)</h3>
                   <p>
                     Para o cadastro são solicitados apenas nome, e-mail e senha. A
                     senha é armazenada com hash PBKDF2/SHA-256 e salt, nunca em texto
@@ -2309,21 +2370,21 @@ function App() {
                     banco D1 (<code>lector-db</code>). Preferências de leitura e
                     progresso da estante ficam associados à conta.
                   </p>
-                  <h3>6. Direitos do Usuário e Exclusão</h3>
+                  <h3>5. Direitos do Usuário e Exclusão</h3>
                   <p>
                     Em conformidade com a LGPD (Lei nº 13.709/2018) e o Marco Civil
                     da Internet (Lei nº 12.965/2014), o usuário pode encerrar sua
                     sessão ou excluir sua conta e todos os dados vinculados
                     (sessões, preferências e estante) diretamente nas Configurações.
                   </p>
-                  <h3>7. Responsabilidade e Conteúdo</h3>
+                  <h3>6. Responsabilidade e Conteúdo</h3>
                   <p>
                     O usuário é integralmente responsável pelos documentos que abre
                     e garante ter direitos de uso sobre eles. Recomenda-se não
                     submeter documentos com dados pessoais sensíveis para geração de
                     áudio ou comentários.
                   </p>
-                  <h3>8. Alterações</h3>
+                  <h3>7. Alterações</h3>
                   <p>
                     Estes termos podem ser atualizados para refletir melhorias
                     técnicas ou legais do serviço.
@@ -2340,7 +2401,7 @@ function App() {
                   disabled={!termosLidos}
                   onClick={() => {
                     setAceiteTermos(true)
-                    setModal('auth')
+                    setModal(modalAnterior)
                   }}
                 >
                   {termosLidos
@@ -2431,6 +2492,13 @@ function App() {
                         ))}
                       </select>
                     </label>
+                    <button
+                      type="button"
+                      className="control-button"
+                      onClick={reproduzirAmostra}
+                    >
+                      {amostraTocando ? 'Parar amostra' : 'Ouvir amostra'}
+                    </button>
                     <label>
                       Velocidade
                       <select
@@ -2459,6 +2527,13 @@ function App() {
                   </section>
 
                   <div className="settings-footer">
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={abrirTermos}
+                    >
+                      Ver Termos de Uso
+                    </button>
                     <button
                       type="button"
                       className="control-button"
