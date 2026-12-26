@@ -244,6 +244,7 @@ function App() {
   const [senhaAuth, setSenhaAuth] = useState('')
   const [aceiteTermos, setAceiteTermos] = useState(false)
   const [termosLidos, setTermosLidos] = useState(false)
+  const [manterConectado, setManterConectado] = useState(true)
   const [carregandoConta, setCarregandoConta] = useState(false)
   const [chaveGemini, setChaveGemini] = useState(obterChaveGemini)
   const [nomeDoArquivo, setNomeDoArquivo] = useState('')
@@ -700,7 +701,11 @@ function App() {
               senha: senhaAuth,
               aceiteTermos,
             }
-          : { email: emailAuth.trim(), senha: senhaAuth }
+          : {
+              email: emailAuth.trim(),
+              senha: senhaAuth,
+              manterConectado,
+            }
       const resposta = await workerRequest<{ token: string }>(endpoint, {
         method: 'POST',
         body: JSON.stringify(body),
@@ -2176,6 +2181,18 @@ function App() {
                       onChange={(evento) => setSenhaAuth(evento.target.value)}
                     />
                   </label>
+                  {modoAuth === 'login' && (
+                    <label className="terms-check">
+                      <input
+                        type="checkbox"
+                        checked={manterConectado}
+                        onChange={(evento) =>
+                          setManterConectado(evento.target.checked)
+                        }
+                      />
+                      <span>Me manter logado</span>
+                    </label>
+                  )}
                   {modoAuth === 'cadastro' && (
                     <label className="terms-check">
                       <input
@@ -2278,11 +2295,11 @@ function App() {
                   </p>
                   <h3>4. Chave de IA Opcional (BYOK)</h3>
                   <p>
-                    Caso o usuário informe sua própria chave do Google AI Studio nas
-                    Configurações, ela é salva exclusivamente no <code>localStorage</code>{' '}
-                    do navegador e enviada no cabeçalho <code>X-Gemini-Key</code>{' '}
-                    apenas no momento da requisição. A chave nunca é gravada no banco
-                    de dados.
+                    Caso o usuário utilize sua própria chave do Google AI Studio
+                    configurada no navegador, ela é salva exclusivamente no{' '}
+                    <code>localStorage</code> e enviada no cabeçalho{' '}
+                    <code>X-Gemini-Key</code> apenas no momento da requisição. A
+                    chave nunca é gravada no banco de dados.
                   </p>
                   <h3>5. Dados Coletados e Segurança (LGPD)</h3>
                   <p>
@@ -2441,23 +2458,6 @@ function App() {
                     </label>
                   </section>
 
-                  <section className="settings-section">
-                    <h3>Chave de IA (opcional)</h3>
-                    <input
-                      type="password"
-                      autoComplete="off"
-                      value={chaveGemini}
-                      onChange={(evento) => setChaveGemini(evento.target.value)}
-                      placeholder="Cole sua chave API"
-                    />
-                    <button
-                      type="button"
-                      className="inline-link"
-                      onClick={abrirTermos}
-                    >
-                      Ver Termos de Uso
-                    </button>
-                  </section>
                   <div className="settings-footer">
                     <button
                       type="button"

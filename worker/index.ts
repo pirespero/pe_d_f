@@ -202,10 +202,17 @@ async function authenticate(
   return { id: row.id, nome: row.nome, email: row.email, usuarioId: row.usuario_id };
 }
 
-async function createSession(env: Env, usuarioId: string): Promise<string> {
+async function createSession(
+  env: Env,
+  usuarioId: string,
+  manterConectado: boolean,
+): Promise<string> {
   const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
   const token = bytesToBase64Url(tokenBytes);
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const duracaoMs = manterConectado
+    ? 30 * 24 * 60 * 60 * 1000
+    : 24 * 60 * 60 * 1000;
+  const expiresAt = new Date(Date.now() + duracaoMs).toISOString();
   await env.lector_db
     .prepare("INSERT INTO sessoes (token, usuario_id, expira_em) VALUES (?, ?, ?)")
     .bind(await hashToken(token), usuarioId, expiresAt)
@@ -303,6 +310,13 @@ async function login(request: Request, env: Env, cors: HeadersInit): Promise<Res
   if (!body) {
     return json({ erro: "JSON inválido." }, 400, cors);
   }
+  if (
+    body.manterConectado !== undefined &&
+    typeof body.manterConectado !== "boolean"
+  ) {
+    return json({ erro: "Opção manterConectado inválida." }, 400, cors);
+  }
+  const manterConectado = body.manterConectado !== false;
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const senha = typeof body.senha === "string" ? body.senha : "";
   if (
@@ -337,7 +351,7 @@ async function login(request: Request, env: Env, cors: HeadersInit): Promise<Res
     return json({ erro: "E-mail ou senha incorretos." }, 401, cors);
   }
 
-  const token = await createSession(env, user.id);
+  const token = await createSession(env, user.id, manterConectado);
   const usuario: PublicUser = { id: user.id, nome: user.nome, email: user.email };
   return json({ token, usuario }, 200, cors);
 }
