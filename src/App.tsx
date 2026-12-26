@@ -268,6 +268,8 @@ function App() {
   const [nomeAuth, setNomeAuth] = useState('')
   const [emailAuth, setEmailAuth] = useState('')
   const [senhaAuth, setSenhaAuth] = useState('')
+  const [mostrarSenhaAuth, setMostrarSenhaAuth] = useState(false)
+  const [feedbackRecuperacaoSenha, setFeedbackRecuperacaoSenha] = useState('')
   const [aceiteTermos, setAceiteTermos] = useState(false)
   const [termosLidos, setTermosLidos] = useState(false)
   const [manterConectado, setManterConectado] = useState(true)
@@ -355,6 +357,7 @@ function App() {
   const funcaoAlterarPaginaRef = useRef<(pagina: number) => void>(() => undefined)
 
   const abrirTermos = () => {
+    setMostrarSenhaAuth(false)
     setModalAnterior(modal === 'settings' ? 'settings' : 'auth')
     setTermosLidos(false)
     setModal('terms')
@@ -379,6 +382,7 @@ function App() {
   }
 
   const fecharModal = () => {
+    setMostrarSenhaAuth(false)
     setModal(modal === 'terms' ? modalAnterior : null)
   }
 
@@ -815,20 +819,62 @@ function App() {
 
   async function enviarFormularioAuth(evento: FormEvent<HTMLFormElement>) {
     evento.preventDefault()
-    setCarregandoConta(true)
     setErro('')
+    setFeedbackRecuperacaoSenha('')
+
+    const nome = nomeAuth.trim()
+    const email = emailAuth.trim()
+    const cadastro = modoAuth === 'cadastro'
+    if (cadastro && nome.length === 0) {
+      setErro('Informe seu nome.')
+      return
+    }
+    if (cadastro && nome.length > 100) {
+      setErro('O nome deve ter no máximo 100 caracteres.')
+      return
+    }
+    if (email.length === 0) {
+      setErro('Informe seu e-mail.')
+      return
+    }
+    if (email.length > 254) {
+      setErro('O e-mail deve ter no máximo 254 caracteres.')
+      return
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setErro('Informe um e-mail válido.')
+      return
+    }
+    if (senhaAuth.length === 0) {
+      setErro('Informe sua senha.')
+      return
+    }
+    if (cadastro && senhaAuth.length < 8) {
+      setErro('A senha deve ter pelo menos 8 caracteres.')
+      return
+    }
+    if (senhaAuth.length > 256) {
+      setErro('A senha deve ter no máximo 256 caracteres.')
+      return
+    }
+    if (cadastro && !aceiteTermos) {
+      setErro('Aceite os Termos de Uso e a Política de Privacidade para criar sua conta.')
+      return
+    }
+
+    setCarregandoConta(true)
     try {
-      const endpoint = modoAuth === 'cadastro' ? '/auth/cadastro' : '/auth/login'
+      const endpoint = cadastro ? '/auth/cadastro' : '/auth/login'
       const body =
-        modoAuth === 'cadastro'
+        cadastro
           ? {
-              nome: nomeAuth.trim(),
-              email: emailAuth.trim(),
+              nome,
+              email,
               senha: senhaAuth,
               aceiteTermos,
             }
           : {
-              email: emailAuth.trim(),
+              email,
               senha: senhaAuth,
               manterConectado,
             }
@@ -868,10 +914,12 @@ function App() {
       )
       setEstante(resultado.estante)
       setSenhaAuth('')
+      setMostrarSenhaAuth(false)
       setModal(null)
       setErro('')
+      setFeedbackRecuperacaoSenha('')
       setMensagem(
-        modoAuth === 'cadastro'
+        cadastro
           ? 'Conta criada. Sua leitura agora pode continuar em qualquer página.'
           : 'Você entrou na sua conta.',
       )
@@ -2295,7 +2343,11 @@ function App() {
                     : 'Entre para acessar sua estante e continuar lendo.'}
                 </p>
                 {erro && <p className="notice notice-error" role="alert">{erro}</p>}
-                <form className="modal-form" onSubmit={(evento) => void enviarFormularioAuth(evento)}>
+                <form
+                  className="modal-form"
+                  noValidate
+                  onSubmit={(evento) => void enviarFormularioAuth(evento)}
+                >
                   {modoAuth === 'cadastro' && (
                     <label>
                       Nome
@@ -2306,7 +2358,10 @@ function App() {
                         maxLength={100}
                         required
                         value={nomeAuth}
-                        onChange={(evento) => setNomeAuth(evento.target.value)}
+                        onChange={(evento) => {
+                          setNomeAuth(evento.target.value)
+                          setErro('')
+                        }}
                       />
                     </label>
                   )}
@@ -2319,33 +2374,67 @@ function App() {
                       maxLength={254}
                       required
                       value={emailAuth}
-                      onChange={(evento) => setEmailAuth(evento.target.value)}
+                      onChange={(evento) => {
+                        setEmailAuth(evento.target.value)
+                        setErro('')
+                        setFeedbackRecuperacaoSenha('')
+                      }}
                     />
                   </label>
-                  <label>
-                    Senha
-                    <input
-                      type="password"
-                      autoComplete={modoAuth === 'cadastro' ? 'new-password' : 'current-password'}
-                      minLength={modoAuth === 'cadastro' ? 8 : 1}
-                      maxLength={256}
-                      required
-                      value={senhaAuth}
-                      onChange={(evento) => setSenhaAuth(evento.target.value)}
-                    />
-                  </label>
+                  <div className="auth-password-field">
+                    <label htmlFor="auth-password">Senha</label>
+                    <div className="password-input-wrap">
+                      <input
+                        id="auth-password"
+                        type={mostrarSenhaAuth ? 'text' : 'password'}
+                        autoComplete={
+                          modoAuth === 'cadastro'
+                            ? 'new-password'
+                            : 'current-password'
+                        }
+                        minLength={modoAuth === 'cadastro' ? 8 : 1}
+                        maxLength={256}
+                        required
+                        value={senhaAuth}
+                        onChange={(evento) => {
+                          setSenhaAuth(evento.target.value)
+                          setErro('')
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="password-toggle"
+                        aria-label={mostrarSenhaAuth ? 'Ocultar senha' : 'Mostrar senha'}
+                        aria-pressed={mostrarSenhaAuth}
+                        onClick={() => setMostrarSenhaAuth((visivel) => !visivel)}
+                      >
+                        {mostrarSenhaAuth ? 'Ocultar' : 'Mostrar'}
+                      </button>
+                    </div>
+                    {modoAuth === 'cadastro' && (
+                      <p className="field-note password-hint">
+                        Mínimo de 8 caracteres (máximo de 256).
+                      </p>
+                    )}
+                  </div>
                   {modoAuth === 'login' && (
                     <button
                       type="button"
                       className="text-button"
-                      onClick={() =>
-                        setMensagem(
-                          'Recuperação automática de senha em breve. Caso precise redefinir seu acesso, crie uma nova conta ou aguarde a atualização.',
+                      onClick={() => {
+                        setErro('')
+                        setFeedbackRecuperacaoSenha(
+                          'A recuperação automática por e-mail ainda não está disponível. Se precisar redefinir sua senha agora, entre em contato com o suporte.',
                         )
-                      }
+                      }}
                     >
                       Esqueci minha senha
                     </button>
+                  )}
+                  {feedbackRecuperacaoSenha && (
+                    <p className="notice auth-feedback" role="status">
+                      {feedbackRecuperacaoSenha}
+                    </p>
                   )}
                   {modoAuth === 'login' && (
                     <label className="terms-check">
@@ -2365,7 +2454,10 @@ function App() {
                         type="checkbox"
                         required
                         checked={aceiteTermos}
-                        onChange={(evento) => setAceiteTermos(evento.target.checked)}
+                        onChange={(evento) => {
+                          setAceiteTermos(evento.target.checked)
+                          setErro('')
+                        }}
                       />
                       <span>
                         Aceito os{' '}
@@ -2399,6 +2491,7 @@ function App() {
                     type="submit"
                     className="primary-button modal-submit"
                     disabled={carregandoConta}
+                    aria-busy={carregandoConta}
                   >
                     {carregandoConta
                       ? 'Aguarde…'
@@ -2412,8 +2505,11 @@ function App() {
                   <button
                     type="button"
                     className="text-button"
+                    disabled={carregandoConta}
                     onClick={() => {
                       setErro('')
+                      setMostrarSenhaAuth(false)
+                      setFeedbackRecuperacaoSenha('')
                       setModoAuth(modoAuth === 'cadastro' ? 'login' : 'cadastro')
                     }}
                   >

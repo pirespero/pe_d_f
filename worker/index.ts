@@ -240,17 +240,38 @@ async function cadastro(request: Request, env: Env, cors: HeadersInit): Promise<
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const senha = typeof body.senha === "string" ? body.senha : "";
 
-  if (
-    nome.length < 1 ||
-    nome.length > 100 ||
-    email.length > 254 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-    senha.length < 8 ||
-    senha.length > 256 ||
-    body.aceiteTermos !== true
-  ) {
+  if (nome.length === 0) {
+    return json({ erro: "Informe seu nome." }, 400, cors);
+  }
+  if (nome.length > 100) {
+    return json({ erro: "O nome deve ter no máximo 100 caracteres." }, 400, cors);
+  }
+  if (email.length === 0) {
+    return json({ erro: "Informe seu e-mail." }, 400, cors);
+  }
+  if (email.length > 254) {
+    return json({ erro: "O e-mail deve ter no máximo 254 caracteres." }, 400, cors);
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return json({ erro: "Informe um e-mail válido." }, 400, cors);
+  }
+  if (senha.length < 8) {
     return json(
-      { erro: "Informe nome, e-mail e senha válidos e aceite os termos." },
+      { erro: "A senha deve ter pelo menos 8 caracteres." },
+      400,
+      cors,
+    );
+  }
+  if (senha.length > 256) {
+    return json(
+      { erro: "A senha deve ter no máximo 256 caracteres." },
+      400,
+      cors,
+    );
+  }
+  if (body.aceiteTermos !== true) {
+    return json(
+      { erro: "Aceite os Termos de Uso e a Política de Privacidade para criar sua conta." },
       400,
       cors,
     );
@@ -319,13 +340,20 @@ async function login(request: Request, env: Env, cors: HeadersInit): Promise<Res
   const manterConectado = body.manterConectado !== false;
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const senha = typeof body.senha === "string" ? body.senha : "";
-  if (
-    email.length > 254 ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-    senha.length < 1 ||
-    senha.length > 256
-  ) {
-    return json({ erro: "E-mail ou senha inválidos." }, 400, cors);
+  if (email.length === 0) {
+    return json({ erro: "Informe seu e-mail." }, 400, cors);
+  }
+  if (email.length > 254) {
+    return json({ erro: "O e-mail deve ter no máximo 254 caracteres." }, 400, cors);
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return json({ erro: "Informe um e-mail válido." }, 400, cors);
+  }
+  if (senha.length === 0) {
+    return json({ erro: "Informe sua senha." }, 400, cors);
+  }
+  if (senha.length > 256) {
+    return json({ erro: "A senha deve ter no máximo 256 caracteres." }, 400, cors);
   }
 
   const user = await env.lector_db
