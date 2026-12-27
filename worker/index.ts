@@ -179,9 +179,64 @@ async function enviarEmailResetSenha(
     body: JSON.stringify({
       from: env.MAIL_FROM,
       to: [email],
-      subject: "Redefina sua senha do Lector",
-      html: `<p>Recebemos uma solicitação para redefinir sua senha do Lector.</p><p><a href="${linkHtml}">Criar nova senha</a></p><p>O link expira em 30 minutos. Se você não solicitou a redefinição, ignore este e-mail.</p>`,
-      text: `Recebemos uma solicitação para redefinir sua senha do Lector.\n\nCrie uma nova senha neste link: ${link}\n\nO link expira em 30 minutos. Se você não solicitou a redefinição, ignore este e-mail.`,
+      subject: "Redefinir sua senha — Lector",
+      html: `<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Redefinir sua senha — Lector</title>
+  </head>
+  <body style="margin:0;padding:0;background-color:#f4f6f8;font-family:Arial,Helvetica,sans-serif;color:#202b36;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;background-color:#f4f6f8;">
+      <tr>
+        <td align="center" style="padding:32px 16px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:560px;background-color:#ffffff;border:1px solid #dfe5eb;border-radius:12px;">
+            <tr>
+              <td style="padding:32px 28px 12px;">
+                <p style="margin:0;font-size:26px;line-height:32px;font-weight:700;color:#173b35;">Lector</p>
+                <p style="margin:4px 0 0;font-size:14px;line-height:20px;color:#52616d;">Leitor de PDF com voz</p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:16px 28px 32px;font-size:16px;line-height:24px;">
+                <p style="margin:0 0 16px;">Olá!</p>
+                <p style="margin:0 0 24px;">Recebemos um pedido para redefinir a senha desta conta do Lector. Use o botão abaixo para criar uma nova senha.</p>
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 20px;">
+                  <tr>
+                    <td align="center" bgcolor="#176b55" style="border-radius:8px;">
+                      <a href="${linkHtml}" role="button" style="display:inline-block;padding:13px 22px;border:1px solid #176b55;border-radius:8px;background-color:#176b55;color:#ffffff;font-size:16px;line-height:22px;font-weight:700;text-decoration:none;">Criar nova senha</a>
+                    </td>
+                  </tr>
+                </table>
+                <p style="margin:0 0 16px;">O link expira em <strong>30 minutos</strong> e pode ser usado uma única vez.</p>
+                <p style="margin:0 0 6px;font-size:14px;line-height:21px;color:#52616d;">Se o botão não abrir, copie e cole este link no navegador:</p>
+                <p style="margin:0 0 24px;font-size:14px;line-height:21px;word-break:break-all;">
+                  <a href="${linkHtml}" style="color:#145c85;text-decoration:underline;">${linkHtml}</a>
+                </p>
+                <p style="margin:0;font-size:14px;line-height:21px;color:#52616d;">Se você não pediu a alteração, pode ignorar este e-mail. Sua senha continuará a mesma.</p>
+              </td>
+            </tr>
+          </table>
+          <p style="margin:20px 0 0;font-size:12px;line-height:18px;color:#667580;">Lector &bull; <a href="https://pe-d-f.pages.dev" style="color:#52616d;text-decoration:none;">https://pe-d-f.pages.dev</a></p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`,
+      text: `Lector
+Leitor de PDF com voz
+
+Olá!
+
+Recebemos um pedido para redefinir a senha desta conta do Lector. Use o link abaixo para criar uma nova senha:
+${link}
+
+O link expira em 30 minutos e pode ser usado uma única vez.
+
+Se você não pediu a alteração, pode ignorar este e-mail. Sua senha continuará a mesma.
+
+Lector • https://pe-d-f.pages.dev`,
     }),
   });
 
