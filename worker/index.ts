@@ -10,17 +10,29 @@ interface D1PreparedStatement {
   bind(...values: (string | number | null)[]): D1PreparedStatement;
   first<T>(): Promise<T | null>;
   all<T>(): Promise<{ results?: T[] }>;
-  run(): Promise<unknown>;
+  run(): Promise<D1Result>;
+}
+
+interface D1Result {
+  meta?: {
+    changes?: number;
+  };
 }
 
 interface D1Database {
   prepare(query: string): D1PreparedStatement;
-  batch(statements: D1PreparedStatement[]): Promise<unknown>;
+  batch(statements: D1PreparedStatement[]): Promise<D1Result[]>;
+}
+
+interface WorkerExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
 }
 
 export interface Env {
   GEMINI_API_KEY: string;
   GEMINI_VOICE_NAME: string;
+  RESEND_API_KEY?: string;
+  MAIL_FROM?: string;
   ALLOWED_ORIGINS?: string;
   lector_db: D1Database;
 }
@@ -41,6 +53,9 @@ interface GeminiTextResponse {
 
 const MAX_CHARS = 2200;
 const MAX_COMMENT_CHARS = 600;
+const PASSWORD_RESET_VALIDITY_MS = 30 * 60 * 1000;
+const PASSWORD_RESET_SUCCESS_MESSAGE =
+  "Se o e-mail estiver associado a uma conta, enviaremos um link para redefinir sua senha.";
 const ENDPOINT =
   "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent";
 const COMMENT_ENDPOINT =
@@ -123,6 +138,219 @@ async function derivePasswordHash(
 async function hashToken(token: string): Promise<string> {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   return bytesToBase64Url(new Uint8Array(hash));
+}
+
+function respostaSolicitacaoReset(cors: HeadersInit): Response {
+  return json({ ok: true, mensagem: PASSWORD_RESET_SUCCESS_MESSAGE }, 200, cors);
+}
+
+function escaparHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    const entidades: Record<string, string> = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    };
+    return entidades[char] ?? char;
+  });
+}
+
+async function enviarEmailResetSenha(
+  env: Env,
+  email: string,
+  token: string,
+): Promise<void> {
+  if (!env.RESEND_API_KEY || !env.MAIL_FROM) {
+    throw new Error("RESEND_API_KEY e MAIL_FROM precisam estar configurados.");
+  }
+
+  const resetUrl = new URL("https://pe-d-f.pages.dev/");
+  resetUrl.searchParams.set("reset", token);
+  const link = resetUrl.toString();
+  const linkHtml = escaparHtml(link);
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.RESEND_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from: env.MAIL_FROM,
+      to: [email],
+      subject: "Redefina sua senha do Lector",
+      html: `<p>Recebemos uma solicitação para redefinir sua senha do Lector.</p><p><a href="${linkHtml}">Criar nova senha</a></p><p>O link expira em 30 minutos. Se você não solicitou a redefinição, ignore este e-mail.</p>`,
+      text: `Recebemos uma solicitação para redefinir sua senha do Lector.\n\nCrie uma nova senha neste link: ${link}\n\nO link expira em 30 minutos. Se você não solicitou a redefinição, ignore este e-mail.`,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Resend recusou o envio (HTTP ${response.status}).`);
+  }
+}
+
+async function processarSolicitacaoResetSenha(
+  request: Request,
+  env: Env,
+): Promise<void> {
+  try {
+    const body = await readJsonObject(request);
+    const email =
+      typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (!email || validarEmail(email)) {
+      return;
+    }
+
+    const user = await env.lector_db
+      .prepare("SELECT id, email FROM usuarios WHERE email = ? LIMIT 1")
+      .bind(email)
+      .first<{ id: string; email: string }>();
+    if (!user) {
+      return;
+    }
+
+    const token = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const tokenHash = await hashToken(token);
+    const now = new Date();
+    const expiresAt = new Date(
+      now.getTime() + PASSWORD_RESET_VALIDITY_MS,
+    ).toISOString();
+    await env.lector_db
+      .prepare(
+        `INSERT INTO password_resets (token_hash, user_id, expires_at, used_at)
+         VALUES (?, ?, ?, NULL)`,
+      )
+      .bind(tokenHash, user.id, expiresAt)
+      .run();
+
+    try {
+      await enviarEmailResetSenha(env, user.email, token);
+    } catch (error) {
+      try {
+        await env.lector_db
+          .prepare("DELETE FROM password_resets WHERE token_hash = ? AND used_at IS NULL")
+          .bind(tokenHash)
+          .run();
+      } catch (cleanupError) {
+        console.error("Não foi possível invalidar um token de redefinição sem e-mail.", cleanupError);
+      }
+      throw error;
+    }
+  } catch (error) {
+    console.error("Falha ao processar solicitação de redefinição de senha.", error);
+  }
+}
+
+function solicitarResetSenha(
+  request: Request,
+  env: Env,
+  cors: HeadersInit,
+  context?: WorkerExecutionContext,
+): Response {
+  const tarefa = processarSolicitacaoResetSenha(request.clone(), env);
+  if (context) {
+    try {
+      context.waitUntil(tarefa);
+    } catch (error) {
+      console.error("Não foi possível agendar o envio de redefinição de senha.", error);
+    }
+  }
+  return respostaSolicitacaoReset(cors);
+}
+
+async function resetarSenha(
+  request: Request,
+  env: Env,
+  cors: HeadersInit,
+): Promise<Response> {
+  const body = await readJsonObject(request);
+  const token = typeof body?.token === "string" ? body.token : "";
+  const newPassword =
+    typeof body?.newPassword === "string" ? body.newPassword : "";
+  const passwordError = validarSenhaCadastro(newPassword);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token) || passwordError) {
+    return json(
+      { erro: passwordError ?? "Link de redefinição inválido ou expirado." },
+      400,
+      cors,
+    );
+  }
+
+  const tokenHash = await hashToken(token);
+  const reset = await env.lector_db
+    .prepare(
+      `SELECT user_id FROM password_resets
+       WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?
+       LIMIT 1`,
+    )
+    .bind(tokenHash, new Date().toISOString())
+    .first<{ user_id: string }>();
+  if (!reset) {
+    return json(
+      { erro: "Link de redefinição inválido ou expirado." },
+      400,
+      cors,
+    );
+  }
+
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const passwordHash = bytesToBase64Url(await derivePasswordHash(newPassword, salt));
+  const encodedSalt = bytesToBase64Url(salt);
+  const now = new Date().toISOString();
+  const resultado = await env.lector_db.batch([
+    env.lector_db
+      .prepare(
+        `UPDATE usuarios SET senha_hash = ?, salt = ?
+         WHERE id = ? AND EXISTS (
+           SELECT 1 FROM password_resets
+           WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?
+         )`,
+      )
+      .bind(
+        passwordHash,
+        encodedSalt,
+        reset.user_id,
+        tokenHash,
+        reset.user_id,
+        now,
+      ),
+    env.lector_db
+      .prepare(
+        `UPDATE password_resets SET used_at = ?
+         WHERE token_hash = ? AND user_id = ? AND used_at IS NULL AND expires_at > ?
+           AND EXISTS (
+             SELECT 1 FROM usuarios
+             WHERE id = ? AND senha_hash = ? AND salt = ?
+           )`,
+      )
+      .bind(
+        now,
+        tokenHash,
+        reset.user_id,
+        now,
+        reset.user_id,
+        passwordHash,
+        encodedSalt,
+      ),
+    env.lector_db
+      .prepare(
+        `DELETE FROM sessoes
+         WHERE usuario_id = ? AND EXISTS (
+           SELECT 1 FROM usuarios WHERE id = ? AND senha_hash = ? AND salt = ?
+         )`,
+      )
+      .bind(reset.user_id, reset.user_id, passwordHash, encodedSalt),
+  ]);
+  if ((resultado[0]?.meta?.changes ?? 0) !== 1) {
+    return json(
+      { erro: "Link de redefinição inválido ou expirado." },
+      400,
+      cors,
+    );
+  }
+
+  return json({ ok: true }, 200, cors);
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
@@ -659,7 +887,11 @@ async function comentar(
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: Env,
+    context?: WorkerExecutionContext,
+  ): Promise<Response> {
     const cors = corsHeaders(request.headers.get("Origin"), env);
     const caminho = new URL(request.url).pathname.replace(/\/+$/, "") || "/";
 
@@ -670,6 +902,16 @@ export default {
       if (caminho === "/comentar") {
         return request.method === "POST"
           ? await comentar(request, env, cors)
+          : json({ erro: "Método não permitido." }, 405, cors);
+      }
+      if (caminho === "/api/auth/forgot-password") {
+        return request.method === "POST"
+          ? solicitarResetSenha(request, env, cors, context)
+          : json({ erro: "Método não permitido." }, 405, cors);
+      }
+      if (caminho === "/api/auth/reset-password") {
+        return request.method === "POST"
+          ? await resetarSenha(request, env, cors)
           : json({ erro: "Método não permitido." }, 405, cors);
       }
       if (caminho === "/") {

@@ -7,8 +7,9 @@ Lector é um leitor de PDF com narração por voz, projetado com foco em acessib
 ## Arquitetura
 
 - **Frontend:** React, Vite e TypeScript, publicado no Cloudflare Pages no projeto `pe-d-f`.
-- **Backend:** Cloudflare Worker em [`pe-d-f-tts.rodolfoapires1.workers.dev`](https://pe-d-f-tts.rodolfoapires1.workers.dev), responsável pelas rotas de conta, preferências, progresso e serviços de voz.
+- **Backend:** Cloudflare Worker em [`pe-d-f-tts.rodolfoapires1.workers.dev`](https://pe-d-f-tts.rodolfoapires1.workers.dev), responsável pelas rotas de conta, preferências, progresso, voz e recuperação de senha.
 - **Banco:** Cloudflare D1, banco `lector-db`, vinculado ao Worker.
+- **E-mail de recuperação:** Resend, chamado pela API REST do Worker.
 - **PDFs:** abertos e processados localmente; o arquivo não é enviado ao Worker.
 
 ## Vozes
@@ -19,7 +20,7 @@ As cinco vozes disponíveis são **Puck**, **Kore**, **Fenrir**, **Leda** e **Or
 
 - Leitura de PDFs com controles de reprodução, navegação e velocidade.
 - Cadastro e login com validação de senha entre 8 e 256 caracteres e botão acessível para mostrar ou ocultar a senha.
-- O link “Esqueci minha senha” informa, com aviso acessível, que a recuperação automática por e-mail ainda não está disponível.
+- Recuperação de senha por e-mail com link de uso único, válido por 30 minutos, e formulário acessível para criar uma nova senha.
 - Estante e progresso de leitura sincronizados com a conta.
 - PWA instalável: manifest, ícones de 192×192, 512×512 e maskable, service worker e botão “Instalar app” no dashboard. O service worker mantém em cache apenas recursos do app e não intercepta as rotas `/api/`, `/auth/` ou os arquivos `/vozes/`.
 - Interface com semântica HTML, rótulos para leitores de tela, avisos anunciados e navegação por teclado.
@@ -65,10 +66,13 @@ Configure no projeto Pages a variável `VITE_TTS_WORKER_URL` com a URL do Worker
 
 ```bash
 cd worker
+npx wrangler d1 migrations apply lector-db --remote
+npx wrangler secret put RESEND_API_KEY
+npx wrangler secret put MAIL_FROM
 npx wrangler deploy
 ```
 
-Configure os secrets necessários no Worker sem adicioná-los ao repositório:
+`MAIL_FROM` deve ser um remetente verificado no Resend, por exemplo `Lector <leitor@seudominio.com>`. Configure também os secrets Gemini usados pelo serviço de voz, sem adicioná-los ao repositório:
 
 ```bash
 npx wrangler secret put GEMINI_API_KEY

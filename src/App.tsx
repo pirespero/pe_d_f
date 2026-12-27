@@ -256,7 +256,14 @@ function App() {
   const [voz, setVoz] = useState(preferenciasIniciais.preferencias.voz)
   const [usuario, setUsuario] = useState<Usuario | null>(null)
   const [estante, setEstante] = useState<ProgressoRemoto[]>([])
-  const [modal, setModal] = useState<'auth' | 'settings' | 'terms' | null>(null)
+  const [modal, setModal] = useState<
+    'auth' | 'settings' | 'terms' | 'reset' | null
+  >(() =>
+    new URLSearchParams(window.location.search).has('reset') ? 'reset' : null,
+  )
+  const [resetToken, setResetToken] = useState(
+    () => new URLSearchParams(window.location.search).get('reset') ?? '',
+  )
   const [modalAnterior, setModalAnterior] = useState<'auth' | 'settings'>('auth')
   const [eventoInstalacao, setEventoInstalacao] =
     useState<EventoInstalacaoAdiada | null>(null)
@@ -270,9 +277,11 @@ function App() {
   const [mostrarDicaInstalacaoIos, setMostrarDicaInstalacaoIos] =
     useState(false)
   const [modoAuth, setModoAuth] = useState<'login' | 'cadastro'>('login')
+  const [esqueciSenha, setEsqueciSenha] = useState(false)
   const [nomeAuth, setNomeAuth] = useState('')
   const [emailAuth, setEmailAuth] = useState('')
   const [senhaAuth, setSenhaAuth] = useState('')
+  const [novaSenha, setNovaSenha] = useState('')
   const [mostrarSenhaAuth, setMostrarSenhaAuth] = useState(false)
   const [feedbackRecuperacaoSenha, setFeedbackRecuperacaoSenha] = useState('')
   const [aceiteTermos, setAceiteTermos] = useState(false)
@@ -371,7 +380,9 @@ function App() {
     setAmostraTocando(false)
   }
 
-  const alterarModal = (novoModal: 'auth' | 'settings' | 'terms' | null) => {
+  const alterarModal = (
+    novoModal: 'auth' | 'settings' | 'terms' | 'reset' | null,
+  ) => {
     pararAmostra()
     setModal(novoModal)
   }
@@ -408,7 +419,20 @@ function App() {
 
   const fecharModal = () => {
     setMostrarSenhaAuth(false)
-    alterarModal(modal === 'terms' ? modalAnterior : null)
+    if (modal === 'reset') {
+      setResetToken('')
+      setNovaSenha('')
+      setModoAuth('login')
+      setEsqueciSenha(false)
+      setErro('')
+    } else if (modal === 'auth') {
+      setEsqueciSenha(false)
+      setFeedbackRecuperacaoSenha('')
+      setErro('')
+    }
+    alterarModal(
+      modal === 'terms' ? modalAnterior : modal === 'reset' ? 'auth' : null,
+    )
   }
 
   const reproduzirAmostra = () => {
@@ -442,6 +466,17 @@ function App() {
       setAvisoLocal(`Amostra de áudio para a voz ${voz} ainda não está disponível.`)
     })
   }
+
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (!url.searchParams.has('reset')) return
+    url.searchParams.delete('reset')
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${url.pathname}${url.search}${url.hash}`,
+    )
+  }, [])
 
   useEffect(() => {
     document.documentElement.dataset.theme = tema
@@ -842,6 +877,7 @@ function App() {
       setErro(erroNome ?? erroEmail ?? erroSenha ?? '')
       return
     }
+
     if (cadastro && !aceiteTermos) {
       setErro('Aceite os Termos de Uso e a Política de Privacidade para criar sua conta.')
       return
@@ -913,6 +949,80 @@ function App() {
         erroAuth instanceof Error
           ? erroAuth.message
           : 'Não foi possível autenticar sua conta.',
+      )
+    } finally {
+      setCarregandoConta(false)
+    }
+  }
+
+  async function solicitarRedefinicaoSenha(
+    evento: FormEvent<HTMLFormElement>,
+  ) {
+    evento.preventDefault()
+    setErro('')
+    setFeedbackRecuperacaoSenha('')
+
+    const erroEmail = validarEmail(emailAuth)
+    if (erroEmail) {
+      setErro(erroEmail)
+      return
+    }
+
+    setCarregandoConta(true)
+    try {
+      const resposta = await workerRequest<{ mensagem: string }>(
+        '/api/auth/forgot-password',
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: emailAuth.trim() }),
+        },
+      )
+      setFeedbackRecuperacaoSenha(resposta.mensagem)
+    } catch {
+      setErro('Não foi possível solicitar a redefinição. Tente novamente mais tarde.')
+    } finally {
+      setCarregandoConta(false)
+    }
+  }
+
+  async function redefinirSenha(evento: FormEvent<HTMLFormElement>) {
+    evento.preventDefault()
+    setErro('')
+    setFeedbackRecuperacaoSenha('')
+
+    const erroSenha = validarSenhaCadastro(novaSenha)
+    if (erroSenha) {
+      setErro(erroSenha)
+      return
+    }
+    if (!resetToken) {
+      setErro('Link de redefinição inválido ou expirado.')
+      return
+    }
+
+    setCarregandoConta(true)
+    try {
+      await workerRequest<{ ok: boolean }>('/api/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify({
+          token: resetToken,
+          newPassword: novaSenha,
+        }),
+      })
+      salvarTokenSessao(null)
+      setResetToken('')
+      setNovaSenha('')
+      setSenhaAuth('')
+      setMostrarSenhaAuth(false)
+      setModoAuth('login')
+      setEsqueciSenha(false)
+      setFeedbackRecuperacaoSenha('Senha alterada. Entre com sua nova senha.')
+      alterarModal('auth')
+    } catch (erroReset) {
+      setErro(
+        erroReset instanceof WorkerApiError && erroReset.status === 400
+          ? 'Link de redefinição inválido ou expirado.'
+          : 'Não foi possível redefinir a senha. Tente novamente.',
       )
     } finally {
       setCarregandoConta(false)
@@ -2320,20 +2430,32 @@ function App() {
               <>
                 <p className="eyebrow">LECTOR</p>
                 <h2 id="modal-titulo">
-                  {modoAuth === 'cadastro' ? 'Continue sua leitura' : 'Acesse sua conta'}
+                  {esqueciSenha
+                    ? 'Recuperar senha'
+                    : modoAuth === 'cadastro'
+                      ? 'Continue sua leitura'
+                      : 'Acesse sua conta'}
                 </h2>
                 <p className="modal-intro">
-                  {modoAuth === 'cadastro'
-                    ? 'É grátis. Crie uma conta para ler todas as páginas e retomar seus PDFs.'
-                    : 'Entre para acessar sua estante e continuar lendo.'}
+                  {esqueciSenha
+                    ? 'Informe o e-mail da sua conta. Se ela existir, enviaremos um link para criar uma nova senha.'
+                    : modoAuth === 'cadastro'
+                      ? 'É grátis. Crie uma conta para ler todas as páginas e retomar seus PDFs.'
+                      : 'Entre para acessar sua estante e continuar lendo.'}
                 </p>
                 {erro && <p className="notice notice-error" role="alert">{erro}</p>}
                 <form
                   className="modal-form"
                   noValidate
-                  onSubmit={(evento) => void enviarFormularioAuth(evento)}
+                  onSubmit={(evento) => {
+                    if (esqueciSenha) {
+                      void solicitarRedefinicaoSenha(evento)
+                    } else {
+                      void enviarFormularioAuth(evento)
+                    }
+                  }}
                 >
-                  {modoAuth === 'cadastro' && (
+                  {!esqueciSenha && modoAuth === 'cadastro' && (
                     <label>
                       Nome
                       <input
@@ -2355,7 +2477,7 @@ function App() {
                     <input
                       type="email"
                       autoComplete="email"
-                      autoFocus={modoAuth === 'login'}
+                      autoFocus={esqueciSenha || modoAuth === 'login'}
                       maxLength={254}
                       required
                       value={emailAuth}
@@ -2366,51 +2488,53 @@ function App() {
                       }}
                     />
                   </label>
-                  <div className="auth-password-field">
-                    <label htmlFor="auth-password">Senha</label>
-                    <div className="password-input-wrap">
-                      <input
-                        id="auth-password"
-                        type={mostrarSenhaAuth ? 'text' : 'password'}
-                        autoComplete={
-                          modoAuth === 'cadastro'
-                            ? 'new-password'
-                            : 'current-password'
-                        }
-                        minLength={modoAuth === 'cadastro' ? 8 : 1}
-                        maxLength={256}
-                        required
-                        value={senhaAuth}
-                        onChange={(evento) => {
-                          setSenhaAuth(evento.target.value)
-                          setErro('')
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="password-toggle"
-                        aria-label={mostrarSenhaAuth ? 'Ocultar senha' : 'Mostrar senha'}
-                        aria-pressed={mostrarSenhaAuth}
-                        onClick={() => setMostrarSenhaAuth((visivel) => !visivel)}
-                      >
-                        {mostrarSenhaAuth ? 'Ocultar' : 'Mostrar'}
-                      </button>
+                  {!esqueciSenha && (
+                    <div className="auth-password-field">
+                      <label htmlFor="auth-password">Senha</label>
+                      <div className="password-input-wrap">
+                        <input
+                          id="auth-password"
+                          type={mostrarSenhaAuth ? 'text' : 'password'}
+                          autoComplete={
+                            modoAuth === 'cadastro'
+                              ? 'new-password'
+                              : 'current-password'
+                          }
+                          minLength={modoAuth === 'cadastro' ? 8 : 1}
+                          maxLength={256}
+                          required
+                          value={senhaAuth}
+                          onChange={(evento) => {
+                            setSenhaAuth(evento.target.value)
+                            setErro('')
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="password-toggle"
+                          aria-label={mostrarSenhaAuth ? 'Ocultar senha' : 'Mostrar senha'}
+                          aria-pressed={mostrarSenhaAuth}
+                          onClick={() => setMostrarSenhaAuth((visivel) => !visivel)}
+                        >
+                          {mostrarSenhaAuth ? 'Ocultar' : 'Mostrar'}
+                        </button>
+                      </div>
+                      {modoAuth === 'cadastro' && (
+                        <p className="field-note password-hint">
+                          Mínimo de 8 caracteres (máximo de 256).
+                        </p>
+                      )}
                     </div>
-                    {modoAuth === 'cadastro' && (
-                      <p className="field-note password-hint">
-                        Mínimo de 8 caracteres (máximo de 256).
-                      </p>
-                    )}
-                  </div>
-                  {modoAuth === 'login' && (
+                  )}
+                  {modoAuth === 'login' && !esqueciSenha && (
                     <button
                       type="button"
                       className="text-button"
                       onClick={() => {
                         setErro('')
-                        setFeedbackRecuperacaoSenha(
-                          'A recuperação automática por e-mail ainda não está disponível. Se precisar redefinir sua senha agora, entre em contato com o suporte.',
-                        )
+                        setFeedbackRecuperacaoSenha('')
+                        setSenhaAuth('')
+                        setEsqueciSenha(true)
                       }}
                     >
                       Esqueci minha senha
@@ -2421,7 +2545,7 @@ function App() {
                       {feedbackRecuperacaoSenha}
                     </p>
                   )}
-                  {modoAuth === 'login' && (
+                  {modoAuth === 'login' && !esqueciSenha && (
                     <label className="terms-check">
                       <input
                         type="checkbox"
@@ -2480,27 +2604,101 @@ function App() {
                   >
                     {carregandoConta
                       ? 'Aguarde…'
-                      : modoAuth === 'cadastro'
-                        ? 'Criar conta grátis'
-                        : 'Entrar'}
+                      : esqueciSenha
+                        ? 'Enviar link de redefinição'
+                        : modoAuth === 'cadastro'
+                          ? 'Criar conta grátis'
+                          : 'Entrar'}
                   </button>
                 </form>
-                <p className="auth-switch">
-                  {modoAuth === 'cadastro' ? 'Já tem uma conta?' : 'Ainda não tem conta?'}{' '}
-                  <button
-                    type="button"
-                    className="text-button"
-                    disabled={carregandoConta}
-                    onClick={() => {
-                      setErro('')
-                      setMostrarSenhaAuth(false)
-                      setFeedbackRecuperacaoSenha('')
-                      setModoAuth(modoAuth === 'cadastro' ? 'login' : 'cadastro')
-                    }}
-                  >
-                    {modoAuth === 'cadastro' ? 'Entrar' : 'Criar conta grátis'}
-                  </button>
+                {esqueciSenha ? (
+                  <p className="auth-switch">
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={carregandoConta}
+                      onClick={() => {
+                        setErro('')
+                        setFeedbackRecuperacaoSenha('')
+                        setEsqueciSenha(false)
+                      }}
+                    >
+                      Voltar para entrar
+                    </button>
+                  </p>
+                ) : (
+                  <p className="auth-switch">
+                    {modoAuth === 'cadastro' ? 'Já tem uma conta?' : 'Ainda não tem conta?'}{' '}
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={carregandoConta}
+                      onClick={() => {
+                        setErro('')
+                        setMostrarSenhaAuth(false)
+                        setFeedbackRecuperacaoSenha('')
+                        setModoAuth(modoAuth === 'cadastro' ? 'login' : 'cadastro')
+                      }}
+                    >
+                      {modoAuth === 'cadastro' ? 'Entrar' : 'Criar conta grátis'}
+                    </button>
+                  </p>
+                )}
+              </>
+            )}
+
+            {modal === 'reset' && (
+              <>
+                <p className="eyebrow">LECTOR</p>
+                <h2 id="modal-titulo">Criar nova senha</h2>
+                <p className="modal-intro">
+                  Escolha uma senha segura para voltar a acessar sua conta.
                 </p>
+                {erro && <p className="notice notice-error" role="alert">{erro}</p>}
+                <form
+                  className="modal-form"
+                  noValidate
+                  onSubmit={(evento) => void redefinirSenha(evento)}
+                >
+                  <div className="auth-password-field">
+                    <label htmlFor="reset-new-password">Nova senha</label>
+                    <div className="password-input-wrap">
+                      <input
+                        id="reset-new-password"
+                        type={mostrarSenhaAuth ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        minLength={8}
+                        maxLength={256}
+                        required
+                        value={novaSenha}
+                        onChange={(evento) => {
+                          setNovaSenha(evento.target.value)
+                          setErro('')
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="password-toggle"
+                        aria-label={mostrarSenhaAuth ? 'Ocultar senha' : 'Mostrar senha'}
+                        aria-pressed={mostrarSenhaAuth}
+                        onClick={() => setMostrarSenhaAuth((visivel) => !visivel)}
+                      >
+                        {mostrarSenhaAuth ? 'Ocultar' : 'Mostrar'}
+                      </button>
+                    </div>
+                    <p className="field-note password-hint">
+                      A senha deve ter de 8 a 256 caracteres.
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    className="primary-button modal-submit"
+                    disabled={carregandoConta}
+                    aria-busy={carregandoConta}
+                  >
+                    {carregandoConta ? 'Aguarde…' : 'Salvar nova senha'}
+                  </button>
+                </form>
               </>
             )}
 
