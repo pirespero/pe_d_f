@@ -1,51 +1,76 @@
 # Lector
 
-Leitura em voz alta, com personalidade. Lector é um leitor de PDF para estudos, desenvolvido com React 19, TypeScript e Vite 8. O PDF é aberto, renderizado e processado localmente no navegador, com marca-texto sincronizado à leitura e uma persona definida em [`src/services/falas.ts`](src/services/falas.ts).
+Lector é um leitor de PDF com narração por voz, projetado com foco em acessibilidade e privacidade. O app processa os documentos localmente no navegador e pode ser instalado como PWA.
 
-O documento não é enviado ao servidor. Quando o TTS online está configurado, os trechos solicitados são enviados ao Worker para gerar áudio e comentários. O cadastro guarda dados básicos da conta e o progresso da leitura; a chave Gemini opcional fica apenas no localStorage do navegador.
+**Produção:** [https://pe-d-f.pages.dev](https://pe-d-f.pages.dev)
 
-## Voz e arquitetura TTS
+## Arquitetura
 
-- O front-end agrupa frases consecutivas da mesma página em blocos de aproximadamente 1.100 caracteres, reduzindo chamadas ao serviço. O marca-texto acompanha o progresso dentro do bloco.
-- [`src/services/tts.ts`](src/services/tts.ts) solicita e reproduz áudio, mantém cache persistente em IndexedDB, converte PCM/L16 para WAV, pré-carrega o próximo bloco e permite controlar a velocidade.
-- A leitura do livro usa a velocidade selecionada; falas da persona são sempre reproduzidas em 1x.
-- Se a cota gratuita for excedida (HTTP 429), houver falha de rede ou o dispositivo estiver offline, o trecho atual continua com a Web Speech API e o Worker volta a ser tentado no próximo bloco.
-- O Worker fino em [`worker/index.ts`](worker/index.ts), configurado como `pe-d-f-tts`, encaminha o texto ao modelo `gemini-3.8-flash-lite-tts` (Free Tier). A voz masculina de assinatura é `Puck`; é possível enviar uma voz alternativa.
-- O Worker configurado em `VITE_TTS_WORKER_URL` também atende autenticação, preferências e estante D1. A chave BYOK é enviada apenas no cabeçalho `X-Gemini-Key`.
+- **Frontend:** React, Vite e TypeScript, publicado no Cloudflare Pages no projeto `pe-d-f`.
+- **Backend:** Cloudflare Worker em [`pe-d-f-tts.rodolfoapires1.workers.dev`](https://pe-d-f-tts.rodolfoapires1.workers.dev), responsável pelas rotas de conta, preferências, progresso e serviços de voz.
+- **Banco:** Cloudflare D1, banco `lector-db`, vinculado ao Worker.
+- **PDFs:** abertos e processados localmente; o arquivo não é enviado ao Worker.
 
-## Configuração local
+## Vozes
 
-Crie `.env.local` na raiz — esse arquivo é ignorado pelo Git e nunca deve ser commitado:
+As cinco vozes disponíveis são **Puck**, **Kore**, **Fenrir**, **Leda** e **Orus**. Suas amostras são arquivos MP3 estáticos em `public/vozes/`, servidos pelo próprio site via HTTP. Ouvir essas amostras não faz chamadas à API nem gera custo de API.
+
+## Funcionalidades e acessibilidade
+
+- Leitura de PDFs com controles de reprodução, navegação e velocidade.
+- Cadastro e login com validação de senha entre 8 e 256 caracteres e botão acessível para mostrar ou ocultar a senha.
+- O link “Esqueci minha senha” informa, com aviso acessível, que a recuperação automática por e-mail ainda não está disponível.
+- Estante e progresso de leitura sincronizados com a conta.
+- PWA instalável: manifest, ícones de 192×192, 512×512 e maskable, service worker e botão “Instalar app” no dashboard. O service worker mantém em cache apenas recursos do app e não intercepta as rotas `/api/`, `/auth/` ou os arquivos `/vozes/`.
+- Interface com semântica HTML, rótulos para leitores de tela, avisos anunciados e navegação por teclado.
+- Termos de Uso e Política de Privacidade apresentados no fluxo de cadastro.
+
+## Rodar localmente
+
+Requer Node.js e npm. Instale as dependências e inicie o frontend:
+
+```bash
+npm ci
+npm run dev
+```
+
+Para conectar o frontend ao Worker, crie `.env.local` na raiz (não versione esse arquivo):
 
 ```dotenv
 VITE_TTS_WORKER_URL=https://pe-d-f-tts.rodolfoapires1.workers.dev
 ```
 
-Configure os secrets do Worker sem incluí-los no repositório:
+## Validar
 
-```bash
-cd worker
-npx wrangler secret put GEMINI_API_KEY
-npx wrangler secret put GEMINI_VOICE_NAME
-```
-
-Use `Puck` como valor para `GEMINI_VOICE_NAME` para manter a voz de assinatura. Os comandos solicitam os valores de forma interativa; não os coloque neste README ou em arquivos versionados.
-
-Instale as dependências e inicie o leitor:
-
-```bash
-npm install
-npm run dev
-```
-
-Para gerar o build de produção:
+Execute na raiz do repositório:
 
 ```bash
 npm run build
+cd worker && npx tsc --noEmit
+cd ..
+npm run lint
+npm test
 ```
 
-## Próximos passos
+## Deploy
 
-- A integração de `tts.ts` com `App.tsx` e `persona.ts` já está implementada.
-- Aplicar fade-out de 20 ms ao PCM/WAV para eliminar o chiado no final do áudio.
-- Publicar o front-end no Cloudflare Pages.
+Autentique o Wrangler com `npx wrangler login`. Para publicar o frontend no Cloudflare Pages:
+
+```bash
+npm run build
+npx wrangler pages deploy dist --project-name pe-d-f
+```
+
+Configure no projeto Pages a variável `VITE_TTS_WORKER_URL` com a URL do Worker. Para publicar o Worker:
+
+```bash
+cd worker
+npx wrangler deploy
+```
+
+Configure os secrets necessários no Worker sem adicioná-los ao repositório:
+
+```bash
+npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put GEMINI_VOICE_NAME
+```

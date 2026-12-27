@@ -1,3 +1,11 @@
+import {
+  validarEmail,
+  validarNome,
+  validarSenhaCadastro,
+  validarSenhaLogin,
+  vozSegura,
+} from "../src/services/validation";
+
 interface D1PreparedStatement {
   bind(...values: (string | number | null)[]): D1PreparedStatement;
   first<T>(): Promise<T | null>;
@@ -240,34 +248,11 @@ async function cadastro(request: Request, env: Env, cors: HeadersInit): Promise<
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const senha = typeof body.senha === "string" ? body.senha : "";
 
-  if (nome.length === 0) {
-    return json({ erro: "Informe seu nome." }, 400, cors);
-  }
-  if (nome.length > 100) {
-    return json({ erro: "O nome deve ter no máximo 100 caracteres." }, 400, cors);
-  }
-  if (email.length === 0) {
-    return json({ erro: "Informe seu e-mail." }, 400, cors);
-  }
-  if (email.length > 254) {
-    return json({ erro: "O e-mail deve ter no máximo 254 caracteres." }, 400, cors);
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return json({ erro: "Informe um e-mail válido." }, 400, cors);
-  }
-  if (senha.length < 8) {
-    return json(
-      { erro: "A senha deve ter pelo menos 8 caracteres." },
-      400,
-      cors,
-    );
-  }
-  if (senha.length > 256) {
-    return json(
-      { erro: "A senha deve ter no máximo 256 caracteres." },
-      400,
-      cors,
-    );
+  const erroNome = validarNome(nome);
+  const erroEmail = validarEmail(email);
+  const erroSenha = validarSenhaCadastro(senha);
+  if (erroNome || erroEmail || erroSenha) {
+    return json({ erro: erroNome ?? erroEmail ?? erroSenha }, 400, cors);
   }
   if (body.aceiteTermos !== true) {
     return json(
@@ -340,20 +325,10 @@ async function login(request: Request, env: Env, cors: HeadersInit): Promise<Res
   const manterConectado = body.manterConectado !== false;
   const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
   const senha = typeof body.senha === "string" ? body.senha : "";
-  if (email.length === 0) {
-    return json({ erro: "Informe seu e-mail." }, 400, cors);
-  }
-  if (email.length > 254) {
-    return json({ erro: "O e-mail deve ter no máximo 254 caracteres." }, 400, cors);
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return json({ erro: "Informe um e-mail válido." }, 400, cors);
-  }
-  if (senha.length === 0) {
-    return json({ erro: "Informe sua senha." }, 400, cors);
-  }
-  if (senha.length > 256) {
-    return json({ erro: "A senha deve ter no máximo 256 caracteres." }, 400, cors);
+  const erroEmail = validarEmail(email);
+  const erroSenha = validarSenhaLogin(senha);
+  if (erroEmail || erroSenha) {
+    return json({ erro: erroEmail ?? erroSenha }, 400, cors);
   }
 
   const user = await env.lector_db
@@ -508,7 +483,8 @@ async function atualizarPreferencias(
   }
   const body = await readJsonObject(request);
   const tema = typeof body?.tema === "string" ? body.tema.trim() : "";
-  const voz = typeof body?.voz === "string" ? body.voz.trim() : "";
+  const vozRecebida = typeof body?.voz === "string" ? body.voz.trim() : "";
+  const voz = vozRecebida ? vozSegura(vozRecebida) : "";
   const velocidade = body?.velocidade;
   const humorPersona =
     typeof body?.humor_persona === "string" ? body.humor_persona.trim() : "";
@@ -707,9 +683,10 @@ export default {
 
         const texto = typeof body.texto === "string" ? body.texto.trim() : "";
         const tipo = body.tipo === "persona" ? "persona" : "leitura";
-        const vozEscolhida =
+        const vozSolicitada =
           (typeof body.voz === "string" ? body.voz.trim() : "") ||
           env.GEMINI_VOICE_NAME;
+        const vozEscolhida = vozSegura(vozSolicitada);
 
         if (!texto) {
           return json({ erro: "Texto vazio." }, 400, cors);

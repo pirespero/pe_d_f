@@ -1,4 +1,5 @@
 import { cabecalhosGemini, WORKER_URL } from './account'
+import { vozSegura } from './validation'
 
 export type TipoFalaTts = "leitura" | "persona";
 
@@ -318,8 +319,8 @@ export function workerTtsConfigurado(): boolean {
   return WORKER_URL.length > 0;
 }
 
-export function definirVozTts(voz: string): void {
-  vozTtsAtual = voz.trim() || "Puck";
+export function definirVozTts(voz: unknown): void {
+  vozTtsAtual = vozSegura(voz);
 }
 
 export async function limparCacheLocalTts(): Promise<void> {

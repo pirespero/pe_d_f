@@ -35,6 +35,14 @@ import {
   tocarBlobAudio,
   workerTtsConfigurado,
 } from './services/tts'
+import {
+  validarEmail,
+  validarNome,
+  validarSenhaCadastro,
+  validarSenhaLogin,
+  vozDisponivel,
+  VOZES_DISPONIVEIS,
+} from './services/validation'
 
 const TAMANHO_MAXIMO_MB = 50
 const TAMANHO_MAXIMO_BYTES = TAMANHO_MAXIMO_MB * 1024 * 1024
@@ -44,30 +52,15 @@ const TEMPO_SESSAO_LONGA_MS = 35 * 60 * 1000
 const TEMPO_DESISTENCIA_MS = 5 * 60 * 1000
 const INTERVALO_PULOS_MS = 15 * 1000
 const VELOCIDADES = [0.75, 1, 1.25, 1.5, 1.75, 2] as const
-const VOZES_DISPONIVEIS = [
-  'Puck',
-  'Kore',
-  'Fenrir',
-  'Leda',
-  'Orus',
-] as const
 const LIMITE_CARACTERES_BLOCO = 1100
 
 type EstadoLeitura = 'parado' | 'lendo' | 'pausado'
 type Velocidade = (typeof VELOCIDADES)[number]
 type Tema = 'claro' | 'escuro'
-type VozDisponivel = (typeof VOZES_DISPONIVEIS)[number]
 
 interface EventoInstalacaoAdiada extends Event {
   prompt: () => Promise<void>
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>
-}
-
-function vozDisponivel(voz: unknown): voz is VozDisponivel {
-  return (
-    typeof voz === 'string' &&
-    VOZES_DISPONIVEIS.some((opcao) => opcao === voz)
-  )
 }
 
 function temaParaAplicacao(tema: string): Tema | null {
@@ -78,6 +71,13 @@ function temaParaAplicacao(tema: string): Tema | null {
 
 function temaParaApi(tema: Tema): string {
   return tema === 'claro' ? 'papel' : 'noturno'
+}
+
+function instalacaoIosDisponivel(): boolean {
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  )
 }
 
 interface FraseNoBloco {
@@ -260,8 +260,13 @@ function App() {
   const [modalAnterior, setModalAnterior] = useState<'auth' | 'settings'>('auth')
   const [eventoInstalacao, setEventoInstalacao] =
     useState<EventoInstalacaoAdiada | null>(null)
-  const [appInstalado, setAppInstalado] = useState(false)
-  const [suporteInstalacaoIos, setSuporteInstalacaoIos] = useState(false)
+  const [appInstalado, setAppInstalado] = useState(() => {
+    const displayMode = window.matchMedia('(display-mode: standalone)')
+    const instalacaoIos =
+      'standalone' in navigator && navigator.standalone === true
+    return displayMode.matches || instalacaoIos
+  })
+  const [suporteInstalacaoIos] = useState(instalacaoIosDisponivel)
   const [mostrarDicaInstalacaoIos, setMostrarDicaInstalacaoIos] =
     useState(false)
   const [modoAuth, setModoAuth] = useState<'login' | 'cadastro'>('login')
@@ -356,11 +361,31 @@ function App() {
   )
   const funcaoAlterarPaginaRef = useRef<(pagina: number) => void>(() => undefined)
 
+  const pararAmostra = () => {
+    const audio = amostraAudioRef.current
+    if (audio) {
+      audio.pause()
+      audio.currentTime = 0
+      amostraAudioRef.current = null
+    }
+    setAmostraTocando(false)
+  }
+
+  const alterarModal = (novoModal: 'auth' | 'settings' | 'terms' | null) => {
+    pararAmostra()
+    setModal(novoModal)
+  }
+
+  const alterarVoz = (novaVoz: string) => {
+    pararAmostra()
+    setVoz(novaVoz)
+  }
+
   const abrirTermos = () => {
     setMostrarSenhaAuth(false)
     setModalAnterior(modal === 'settings' ? 'settings' : 'auth')
     setTermosLidos(false)
-    setModal('terms')
+    alterarModal('terms')
   }
 
   async function instalarApp(): Promise<void> {
@@ -383,7 +408,7 @@ function App() {
 
   const fecharModal = () => {
     setMostrarSenhaAuth(false)
-    setModal(modal === 'terms' ? modalAnterior : null)
+    alterarModal(modal === 'terms' ? modalAnterior : null)
   }
 
   const reproduzirAmostra = () => {
@@ -419,16 +444,6 @@ function App() {
   }
 
   useEffect(() => {
-    const audio = amostraAudioRef.current
-    if (audio) {
-      audio.pause()
-      audio.currentTime = 0
-      amostraAudioRef.current = null
-    }
-    setAmostraTocando(false)
-  }, [voz, modal])
-
-  useEffect(() => {
     document.documentElement.dataset.theme = tema
     document.documentElement.style.colorScheme =
       tema === 'escuro' ? 'dark' : 'light'
@@ -453,13 +468,6 @@ function App() {
       setAppInstalado(true)
       setEventoInstalacao(null)
     }
-    const userAgent = navigator.userAgent
-    const eIos =
-      /iPad|iPhone|iPod/.test(userAgent) ||
-      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-
-    atualizarInstalado()
-    setSuporteInstalacaoIos(eIos)
     displayMode.addEventListener('change', atualizarInstalado)
     window.addEventListener('beforeinstallprompt', aoAntesDeInstalar)
     window.addEventListener('appinstalled', aoInstalar)
@@ -499,7 +507,7 @@ function App() {
           humorRef.current = humorSalvo
         }
         if (vozDisponivel(resposta.preferencias.voz)) {
-          setVoz(resposta.preferencias.voz)
+          alterarVoz(resposta.preferencias.voz)
         }
         const temaSalvo = temaParaAplicacao(resposta.preferencias.tema)
         if (temaSalvo) {
@@ -825,36 +833,13 @@ function App() {
     const nome = nomeAuth.trim()
     const email = emailAuth.trim()
     const cadastro = modoAuth === 'cadastro'
-    if (cadastro && nome.length === 0) {
-      setErro('Informe seu nome.')
-      return
-    }
-    if (cadastro && nome.length > 100) {
-      setErro('O nome deve ter no máximo 100 caracteres.')
-      return
-    }
-    if (email.length === 0) {
-      setErro('Informe seu e-mail.')
-      return
-    }
-    if (email.length > 254) {
-      setErro('O e-mail deve ter no máximo 254 caracteres.')
-      return
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setErro('Informe um e-mail válido.')
-      return
-    }
-    if (senhaAuth.length === 0) {
-      setErro('Informe sua senha.')
-      return
-    }
-    if (cadastro && senhaAuth.length < 8) {
-      setErro('A senha deve ter pelo menos 8 caracteres.')
-      return
-    }
-    if (senhaAuth.length > 256) {
-      setErro('A senha deve ter no máximo 256 caracteres.')
+    const erroNome = cadastro ? validarNome(nome) : null
+    const erroEmail = validarEmail(email)
+    const erroSenha = cadastro
+      ? validarSenhaCadastro(senhaAuth)
+      : validarSenhaLogin(senhaAuth)
+    if (erroNome || erroEmail || erroSenha) {
+      setErro(erroNome ?? erroEmail ?? erroSenha ?? '')
       return
     }
     if (cadastro && !aceiteTermos) {
@@ -903,7 +888,7 @@ function App() {
         humorRef.current = humorSalvo
       }
       if (vozDisponivel(dados.preferencias.voz)) {
-        setVoz(dados.preferencias.voz)
+        alterarVoz(dados.preferencias.voz)
       }
       const temaSalvo = temaParaAplicacao(dados.preferencias.tema)
       if (temaSalvo) {
@@ -915,7 +900,7 @@ function App() {
       setEstante(resultado.estante)
       setSenhaAuth('')
       setMostrarSenhaAuth(false)
-      setModal(null)
+      alterarModal(null)
       setErro('')
       setFeedbackRecuperacaoSenha('')
       setMensagem(
@@ -948,7 +933,7 @@ function App() {
       salvarTokenSessao(null)
       setUsuario(null)
       setEstante([])
-      setModal(null)
+      alterarModal(null)
       setCarregandoConta(false)
     }
   }
@@ -963,7 +948,7 @@ function App() {
       salvarTokenSessao(null)
       setUsuario(null)
       setEstante([])
-      setModal(null)
+      alterarModal(null)
       setMensagem('Conta e dados associados excluídos.')
     } catch (erroExclusao) {
       setAvisoLocal(
@@ -1001,7 +986,7 @@ function App() {
           }),
         })
       }
-      setModal(null)
+      alterarModal(null)
       setAvisoLocal('')
       setMensagem('')
     } catch (erroConfiguracoes) {
@@ -1072,7 +1057,7 @@ function App() {
         paginaPendenteAuthRef.current = paginaAtualRef.current + 1
         setMensagem('Crie uma conta gratuita para continuar a leitura.')
         setModoAuth('cadastro')
-        setModal('auth')
+        alterarModal('auth')
         return
       }
       salvarProgresso(paginaAtualRef.current, indice)
@@ -1421,7 +1406,7 @@ function App() {
       paginaPendenteAuthRef.current = numero
       setMensagem('Crie uma conta gratuita para continuar a leitura.')
       setModoAuth('cadastro')
-      setModal('auth')
+      alterarModal('auth')
       return
     }
     cancelarComentarioIndependente()
@@ -1895,7 +1880,7 @@ function App() {
         <button
           type="button"
           className="header-action"
-          onClick={() => setModal('settings')}
+          onClick={() => alterarModal('settings')}
         >
           Configurações
         </button>
@@ -1904,7 +1889,7 @@ function App() {
           className="header-account"
           onClick={() => {
             setModoAuth('login')
-            setModal(usuario ? 'settings' : 'auth')
+            alterarModal(usuario ? 'settings' : 'auth')
           }}
         >
           {usuario ? usuario.nome : 'Entrar'}
@@ -2010,7 +1995,7 @@ function App() {
                   className="text-button"
                   onClick={() => {
                     setModoAuth('cadastro')
-                    setModal('auth')
+                    alterarModal('auth')
                   }}
                 >
                   Crie uma conta grátis para salvar seu progresso
@@ -2594,7 +2579,7 @@ function App() {
                   disabled={!termosLidos}
                   onClick={() => {
                     setAceiteTermos(true)
-                    setModal(modalAnterior)
+                    alterarModal(modalAnterior)
                   }}
                 >
                   {termosLidos
@@ -2644,7 +2629,7 @@ function App() {
                           className="control-button"
                           onClick={() => {
                             setModoAuth('login')
-                            setModal('auth')
+                            alterarModal('auth')
                           }}
                         >
                           Entrar ou criar conta
@@ -2675,7 +2660,7 @@ function App() {
                         value={voz}
                         onChange={(evento) => {
                           const selecionada = evento.target.value
-                          setVoz(selecionada)
+                          alterarVoz(selecionada)
                           definirVozTts(selecionada)
                           salvarPreferenciasAtuais(selecionada)
                         }}
