@@ -163,6 +163,10 @@ async function enviarEmailResetSenha(
   token: string,
 ): Promise<void> {
   if (!env.RESEND_API_KEY || !env.MAIL_FROM) {
+    console.error("Password reset email configuration is incomplete.", {
+      resendApiKeyConfigured: Boolean(env.RESEND_API_KEY),
+      mailFromConfigured: Boolean(env.MAIL_FROM),
+    });
     throw new Error("RESEND_API_KEY e MAIL_FROM precisam estar configurados.");
   }
 
@@ -241,44 +245,130 @@ Lector • https://pe-d-f.pages.dev`,
   });
 
   if (!response.ok) {
+    const responseBody = await response.text().catch(() => "");
+    const safeResponseBody = responseBody
+      .replaceAll(email, "[redacted email]")
+      .replaceAll(token, "[redacted token]")
+      .slice(0, 1000);
+    console.error("Resend rejected password reset email.", {
+      status: response.status,
+      response: safeResponseBody || "(empty response)",
+    });
     throw new Error(`Resend recusou o envio (HTTP ${response.status}).`);
   }
+  console.log("Resend accepted password reset email.", {
+    status: response.status,
+  });
+}
+
+async function lerCorpoSolicitacaoReset(
+  request: Request,
+): Promise<Record<string, unknown> | null> {
+  const contentType = request.headers.get("Content-Type");
+  if (request.bodyUsed) {
+    console.error("Password reset request body was already consumed.", {
+      contentType,
+    });
+    return null;
+  }
+
+  let rawBody: string;
+  try {
+    rawBody = await request.text();
+  } catch (error) {
+    console.error("Could not read password reset request body.", {
+      contentType,
+      errorName: error instanceof Error ? error.name : "unknown",
+    });
+    return null;
+  }
+
+  console.log("Password reset request body read.", {
+    contentType,
+    bodyLength: rawBody.length,
+  });
+  if (!rawBody.trim()) {
+    console.error("Password reset request body is empty.");
+    return null;
+  }
+
+  let parsedBody: unknown;
+  try {
+    parsedBody = JSON.parse(rawBody);
+  } catch {
+    console.error("Password reset request body is not valid JSON.", {
+      contentType,
+      bodyLength: rawBody.length,
+    });
+    return null;
+  }
+
+  if (!isRecord(parsedBody)) {
+    console.error("Password reset request JSON is not an object.", {
+      contentType,
+      bodyType: Array.isArray(parsedBody) ? "array" : typeof parsedBody,
+    });
+    return null;
+  }
+  return parsedBody;
 }
 
 async function processarSolicitacaoResetSenha(
-  request: Request,
+  body: Record<string, unknown> | null,
   env: Env,
 ): Promise<void> {
+  let stage = "request body";
+  console.log("Password reset request processing started.");
   try {
-    const body = await readJsonObject(request);
-    const email =
-      typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
-    if (!email || validarEmail(email)) {
+    if (!body) {
+      console.log("Password reset processing stopped because the request body could not be parsed.");
       return;
     }
 
+    const email =
+      typeof body?.email === "string" ? body.email.trim().toLowerCase() : "";
+    if (!email || validarEmail(email)) {
+      console.log("Password reset request stopped: email validation failed.", {
+        emailProvided: email.length > 0,
+      });
+      return;
+    }
+
+    stage = "D1 user lookup";
     const user = await env.lector_db
       .prepare("SELECT id, email FROM usuarios WHERE email = ? LIMIT 1")
       .bind(email)
       .first<{ id: string; email: string }>();
+    console.log("Password reset user lookup completed.", {
+      userFound: Boolean(user),
+    });
     if (!user) {
       return;
     }
 
+    stage = "reset token generation";
     const token = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
     const tokenHash = await hashToken(token);
     const now = new Date();
     const expiresAt = new Date(
       now.getTime() + PASSWORD_RESET_VALIDITY_MS,
     ).toISOString();
-    await env.lector_db
-      .prepare(
-        `INSERT INTO password_resets (token_hash, user_id, expires_at, used_at)
-         VALUES (?, ?, ?, NULL)`,
-      )
-      .bind(tokenHash, user.id, expiresAt)
-      .run();
+    stage = "D1 password_resets insert";
+    try {
+      await env.lector_db
+        .prepare(
+          `INSERT INTO password_resets (token_hash, user_id, expires_at, used_at)
+           VALUES (?, ?, ?, NULL)`,
+        )
+        .bind(tokenHash, user.id, expiresAt)
+        .run();
+      console.log("Password reset token hash inserted into D1.");
+    } catch (error) {
+      console.error("Failed to insert password reset token into D1.", error);
+      throw error;
+    }
 
+    stage = "Resend email delivery";
     try {
       await enviarEmailResetSenha(env, user.email, token);
     } catch (error) {
@@ -287,23 +377,27 @@ async function processarSolicitacaoResetSenha(
           .prepare("DELETE FROM password_resets WHERE token_hash = ? AND used_at IS NULL")
           .bind(tokenHash)
           .run();
+        console.log("Unsent password reset token removed from D1.");
       } catch (cleanupError) {
         console.error("Não foi possível invalidar um token de redefinição sem e-mail.", cleanupError);
       }
       throw error;
     }
+    console.log("Password reset request processing completed.");
   } catch (error) {
-    console.error("Falha ao processar solicitação de redefinição de senha.", error);
+    console.error("Password reset request processing failed.", { stage, error });
   }
 }
 
-function solicitarResetSenha(
+async function solicitarResetSenha(
   request: Request,
   env: Env,
   cors: HeadersInit,
   context?: WorkerExecutionContext,
-): Response {
-  const tarefa = processarSolicitacaoResetSenha(request.clone(), env);
+): Promise<Response> {
+  console.log("Password reset request accepted; returning generic response.");
+  const body = await lerCorpoSolicitacaoReset(request);
+  const tarefa = processarSolicitacaoResetSenha(body, env);
   if (context) {
     try {
       context.waitUntil(tarefa);

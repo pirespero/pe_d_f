@@ -974,6 +974,7 @@ function App() {
         '/api/auth/forgot-password',
         {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: emailAuth.trim() }),
         },
       )
